@@ -60,14 +60,32 @@ class AdDetectorNN(Model):
         audio_embeddings = yamnet(audio_input)
 
         fused_sequence = layers.Concatenate(axis=-1, name="video_audio_fusion")([audio_embeddings, visual_context])
-        x = layers.GRU(units=128, return_sequences=False, name="trainable_gru")(fused_sequence)
+
+        # 4. Project into a uniform Transformer space (e.g., 128 dimensions)
+        transformer_dim = 128
+        x = layers.Dense(transformer_dim, activation="relu", name="transformer_projection")(fused_sequence)
+        
+        # 5. Add Static Positional Encodings (TFLite converter friendly)
+        positions = tf.range(start=0, limit=self._SEQ_LEN, delta=1)
+        position_embeddings = layers.Embedding(input_dim=self._SEQ_LEN, output_dim=transformer_dim, name="position_embedding")(positions)
+        x = x + position_embeddings
+
+        # 6. Apply the Lightweight Transformer Block (Replaces the GRU)
+        # Using 4 heads and keeping internal dims matched at 128
+        x = LightweightTransformerEncoder(embedding_dim=transformer_dim, num_heads=4, ff_dim=128, name="transformer_block")(x)
+        
+        # 7. Aggregate temporal dimensions & Classify
+        # Instead of return_sequences=False, we pool across the time dimension
+        x = layers.GlobalAveragePooling1D(name="temporal_pooling")(x)
+
+        # x = layers.GRU(units=128, return_sequences=False, name="trainable_gru")(fused_sequence)
+
         x = layers.Dense(48, activation='relu')(x)
         predictions = tf.keras.layers.Dense(units=self._NUM_CLASSES, activation='softmax', dtype=tf.float32, name="output")(x)
  
         model = tf.keras.Model(inputs=[audio_input, video_input], outputs=predictions)
 
         return model
-
 
     def _video_neural_net_architecture(self, sequence_length, video_frame_shape):
 
@@ -258,149 +276,101 @@ class YamnetEmbeddingExtractor(layers.Layer):
         config.update({"hub_url": self.hub_url})
         return config
 
-# import tensorflow as tf
-# import tensorflow_hub as hub
-# 
-# # 1. ARCHITECTURE HYPERPARAMETERS
-# SEQ_LEN = 10                     # The GRU looks at a history of 10 temporal steps
-# FRAMES_PER_STEP = 3              # 3 video frames per temporal step
-# AUDIO_SAMPLES_PER_STEP = 15360   # ~0.96s window at 16kHz (YAMNet standard segment size)
-# 
-# # Calculate total expected raw inputs for the entire sequence window
-# TOTAL_AUDIO_SAMPLES = AUDIO_SAMPLES_PER_STEP * SEQ_LEN
-# AUDIO_INPUT_SHAPE = (TOTAL_AUDIO_SAMPLES,)
-# VIDEO_INPUT_SHAPE = (SEQ_LEN, FRAMES_PER_STEP, 224, 224, 3)
-# 
-# YAMNET_HANDLE = 'https://tfhub.dev'
-# 
-# # 2. DEFINE THE MULTI-INPUT FUNCTIONAL GRAPH
-# def build_end_to_end_multimodal_model():
-#     # --- INPUT LAYER DEFINITIONS ---
-#     audio_input = tf.keras.Input(shape=AUDIO_INPUT_SHAPE, dtype=tf.float32, name="raw_audio_waveform")
-#     video_input = tf.keras.Input(shape=VIDEO_INPUT_SHAPE, dtype=tf.float32, name="video_frames_sequence")
-# 
-#     # ==========================================
-#     # BRANCH A: AUDIO PROCESSING (YAMNet Layer)
-#     # ==========================================
-#     # Initialize YAMNet as a non-trainable Keras Layer
-#     yamnet_layer = hub.KerasLayer(YAMNET_HANDLE, trainable=False, name="frozen_yamnet")
-#     
-#     # YAMNet automatically slices long 1D audio inputs into 0.96s segments internally
-#     # Returns shape: (SEQ_LEN, 1024)
-#     audio_embeddings = yamnet_layer(audio_input)
-# 
-#     # ==========================================
-#     # BRANCH B: VIDEO PROCESSING (MobileNet Layer)
-#     # ==========================================
-#     # Initialize MobileNetV3Small as a non-trainable layer wrapper
-#     mobilenet_backbone = tf.keras.applications.MobileNetV3Small(
-#         input_shape=(224, 224, 3), 
-#         include_top=False, 
-#         pooling='avg', 
-#         weights='imagenet'
-#     )
-#     mobilenet_backbone.trainable = False  # Explicitly freeze the visual backbone
-#     
-#     # Because video_input is a 5D tensor (Batch, SEQ_LEN, FRAMES_PER_STEP, H, W, C),
-#     # we use TimeDistributed to apply MobileNet to every single frame across time.
-#     # TimeDistributed flattens the dimensions to process images, then restores the temporal shape.
-#     frame_features = tf.keras.layers.TimeDistributed(
-#         tf.keras.layers.TimeDistributed(mobilenet_backbone, name="frozen_mobilenet"),
-#         name="temporal_frame_processor"
-#     )(video_input) # Output shape: (Batch, SEQ_LEN, FRAMES_PER_STEP, 576)
-# 
-#     # Compress the 3 frames within each step down to 1 visual vector using average pooling
-#     # Reduces shape from (Batch, SEQ_LEN, 3, 576) down to (Batch, SEQ_LEN, 576)
-#     visual_context = tf.keras.layers.Lambda(
-#         lambda x: tf.reduce_mean(x, axis=2), 
-#         name="intra_step_video_pooling"
-#     )(frame_features)
-# 
-#     # ==========================================
-#     # MULTIMODAL FUSION & TRAINABLE CLASSIFIER
-#     # ==========================================
-#     # Combine frozen 1024-dim audio features and frozen 576-dim visual features
-#     # Output shape: (Batch, SEQ_LEN, 1600)
-#     # Note: Keras layer concatenation handles adding the virtual batch dimension automatically
-#     fused_sequence = tf.keras.layers.Concatenate(axis=-1, name="late_fusion")([audio_embeddings, visual_context])
-# 
-#     # Trainable GRU Head - This is what learns your specific 'ad', 'not_ad', 'transition' logic
-#     x = tf.keras.layers.GRU(128, return_sequences=False, dropout=0.3, recurrent_dropout=0.0, name="trainable_gru")(fused_sequence)
-#     x = tf.keras.layers.Dense(48, activation='relu', name="trainable_dense")(x)
-#     predictions = tf.keras.layers.Dense(3, activation='softmax', name="output_classification")(x)
-# 
-#     # Instantiate the unified Model
-#     model = tf.keras.Model(inputs=[audio_input, video_input], outputs=predictions, name="unified_edge_model")
-#     
-#     # Compile the model
-#     model.compile(optimizer='adam', loss='sparse_categorical_crossentropy', metrics=['accuracy'])
-#     return model
-# 
-# # 3. INSTANTIATE AND INSPECT THE STRUCTURE
-# multimodal_model = build_end_to_end_multimodal_model()
-# multimodal_model.summary()
+class LightweightTransformerEncoder(layers.Layer):
+
+    def __init__(self, embedding_dim=128, num_heads=4, ff_dim=128, rate=0.1, **kwargs):
+
+        super().__init__(**kwargs)
+
+        # key_dim is set relative to your embedding space dimensions
+        self.mha = layers.MultiHeadAttention(num_heads=num_heads, key_dim=embedding_dim // num_heads)
+        
+        # Low-overhead Pointwise Feed-Forward Network
+        self.ffn = tf.keras.Sequential([
+            layers.Dense(ff_dim, activation="relu"),
+            layers.Dense(embedding_dim)
+        ])
+        
+        # LayerNorm runs efficiently via ARM vector instructions on the Pi
+        self.layernorm1 = layers.LayerNormalization(epsilon=1e-6)
+        self.layernorm2 = layers.LayerNormalization(epsilon=1e-6)
+        self.dropout1 = layers.Dropout(rate)
+        self.dropout2 = layers.Dropout(rate)
+
+    def call(self, inputs, training=False):
+
+        # 1. Multi-Head Self-Attention + Residual
+        attn_output = self.mha(inputs, inputs, training=training)
+        attn_output = self.dropout1(attn_output, training=training)
+        out1 = self.layernorm1(inputs + attn_output)
+        
+        # 2. Feed-Forward Network + Residual
+        ffn_output = self.ffn(out1, training=training)
+        ffn_output = self.dropout2(ffn_output, training=training)
+        return self.layernorm2(out1 + ffn_output)
 
 ################################################################################
 
-# import tensorflow as tf
-# import tensorflow_hub as hub
+# class AdDetectorNN(Model):
 # 
-# # 1. PARAMETERS
-# SEQ_LEN = 10                     # 10 sequence steps
-# FRAMES_PER_STEP = 4              # 4 frames per step
-# TOTAL_IMAGES = SEQ_LEN * FRAMES_PER_STEP  # 40 total frames in the sequence
+#     def __init__(
+#         self, 
+#         sequence_length, 
+#         video_frame_shape, 
+#         video_frames_per_audio, 
+#         num_classes,
+#         mobilenet_weights,
+#         yamnet_weights):
 # 
-# AUDIO_INPUT_SHAPE = (7680 * (SEQ_LEN + 1),) # Synchronized raw audio samples
-# VIDEO_INPUT_SHAPE = (TOTAL_IMAGES, 224, 224, 3) # Combined 4D Image Tensor
+#         super(AdDetectorNN, self).__init__()
 # 
-# YAMNET_HANDLE = 'https://tfhub.dev'
+#         self._SEQ_LEN = sequence_length
+#         self._FRAMES_PER_STEP = video_frames_per_audio
+#         self._VIDEO_FRAME_SHAPE = video_frame_shape
+#         self._NUM_CLASSES = num_classes
+#         self._VIDEO_INPUT_SHAPE = (self._SEQ_LEN * self._FRAMES_PER_STEP, *self._VIDEO_FRAME_SHAPE)
+#         self._AUDIO_INPUT_SHAPE = (7680 * (self._SEQ_LEN + 1),)
 # 
-# def build_flattened_multimodal_model():
-#     # --- INPUT LAYERS ---
-#     audio_input = tf.keras.Input(shape=AUDIO_INPUT_SHAPE, dtype=tf.float32, name="raw_audio")
-#     video_input = tf.keras.Input(shape=VIDEO_INPUT_SHAPE, dtype=tf.float32, name="combined_video_frames")
+#         self._mobilenet_location = mobilenet_weights
+#         self._yamnet_location = yamnet_weights
+#         self.NeuralNet = self._edge_device_ad_detector()
 # 
-#     # ==========================================
-#     # BRANCH A: AUDIO PROCESSING (YAMNet)
-#     # ==========================================
-#     yamnet_layer = hub.KerasLayer(YAMNET_HANDLE, trainable=False, name="frozen_yamnet")
-#     audio_embeddings = yamnet_layer(audio_input) # Shape: (Batch, SEQ_LEN, 1024)
+#     def _edge_device_ad_detector(self):
 # 
-#     # ==========================================
-#     # BRANCH B: VIDEO PROCESSING (MobileNet)
-#     # ==========================================
-#     mobilenet_backbone = tf.keras.applications.MobileNetV3Small(
-#         input_shape=(224, 224, 3), include_top=False, pooling='avg', weights='imagenet'
-#     )
-#     mobilenet_backbone.trainable = False
+#         video_input = tf.keras.Input(shape=self._VIDEO_INPUT_SHAPE, dtype=tf.float32, name="video_frame_sequence")
+#         audio_input = tf.keras.Input(shape=self._AUDIO_INPUT_SHAPE, dtype=tf.float32, name="raw_audio")
 # 
-#     # Only ONE TimeDistributed wrapper is needed here to process the 40 flat frames
-#     flat_features = tf.keras.layers.TimeDistributed(
-#         mobilenet_backbone, name="single_wrapper_mobilenet"
-#     )(video_input) # Output shape: (Batch, 40, 576)
+#         # 1. Extract Visual Features
+#         mobilenet = TimeDistributedMobileNet(self._mobilenet_location, self._VIDEO_FRAME_SHAPE)(video_input)
+#         reshaped_video_features = layers.Reshape((self._SEQ_LEN, self._FRAMES_PER_STEP, 576), name="reshape_video_frames")(mobilenet)
+#         visual_context = tf.keras.layers.Lambda(lambda x: tf.reduce_mean(x, axis=2), name="intra_step_pooling")(reshaped_video_features)
 # 
-#     # Reshape the features back into their distinct temporal groups
-#     # Shape changes from (Batch, 40, 576) -> (Batch, 10, 4, 576)
-#     reshaped_features = tf.keras.layers.Reshape((SEQ_LEN, FRAMES_PER_STEP, 576), name="restore_time_structure")(flat_features)
+#         # 2. Extract Audio Features
+#         yamnet = YamnetEmbeddingExtractor(self._yamnet_location, name="yamnet_layer")
+#         audio_embeddings = yamnet(audio_input)
 # 
-#     # Pool across the 4 frames to create 1 visual context vector per step
-#     # Shape changes from (Batch, 10, 4, 576) -> (Batch, 10, 576)
-#     visual_context = tf.keras.layers.Lambda(
-#         lambda x: tf.reduce_mean(x, axis=2), name="intra_step_pooling"
-#     )(reshaped_features)
+#         # 3. Multi-Modal Fusion
+#         fused_sequence = layers.Concatenate(axis=-1, name="video_audio_fusion")([audio_embeddings, visual_context])
+#         
+#         # 4. Project into a uniform Transformer space (e.g., 128 dimensions)
+#         transformer_dim = 128
+#         x = layers.Dense(transformer_dim, activation="relu", name="transformer_projection")(fused_sequence)
+#         
+#         # 5. Add Static Positional Encodings (TFLite converter friendly)
+#         positions = tf.range(start=0, limit=self._SEQ_LEN, delta=1)
+#         position_embeddings = layers.Embedding(input_dim=self._SEQ_LEN, output_dim=transformer_dim, name="position_embedding")(positions)
+#         x = x + position_embeddings
 # 
-#     # ==========================================
-#     # FUSION & TRAINABLE GRU CLASSIFIER
-#     # ==========================================
-#     fused_sequence = tf.keras.layers.Concatenate(axis=-1, name="fusion")([audio_embeddings, visual_context])
+#         # 6. Apply the Lightweight Transformer Block (Replaces the GRU)
+#         # Using 4 heads and keeping internal dims matched at 128
+#         x = LightweightTransformerEncoder(embedding_dim=transformer_dim, num_heads=4, ff_dim=128, name="transformer_block")(x)
+#         
+#         # 7. Aggregate temporal dimensions & Classify
+#         # Instead of return_sequences=False, we pool across the time dimension
+#         x = layers.GlobalAveragePooling1D(name="temporal_pooling")(x)
+#         x = layers.Dense(48, activation='relu')(x)
+#         predictions = tf.keras.layers.Dense(units=self._NUM_CLASSES, activation='softmax', dtype=tf.float32, name="output")(x)
+#  
+#         model = tf.keras.Model(inputs=[audio_input, video_input], outputs=predictions)
 # 
-#     x = tf.keras.layers.GRU(128, return_sequences=False, name="trainable_gru")(fused_sequence)
-#     x = tf.keras.layers.Dense(48, activation='relu')(x)
-#     predictions = tf.keras.layers.Dense(3, activation='softmax', name="output")(x)
-# 
-#     model = tf.keras.Model(inputs=[audio_input, video_input], outputs=predictions)
-#     model.compile(optimizer='adam', loss='sparse_categorical_crossentropy', metrics=['accuracy'])
-#     return model
-# 
-# multimodal_model = build_flattened_multimodal_model()
-# multimodal_model.summary()
+#         return model

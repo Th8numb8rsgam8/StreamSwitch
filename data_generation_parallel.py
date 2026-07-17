@@ -7,20 +7,26 @@ class ParallelFrameGenerator:
 
     def __init__(
         self, 
-        label_array_table,
+        video_index_table,
         ragged_labels_data,
+        ragged_transitions_data,
+        ragged_instant_transitions_data,
         video_frame_count_table, 
         audio_frame_count_table, 
         sequence_length, 
         video_frames_per_audio,
-        target_shape=(224, 224)):
+        target_shape=(224, 224),
+        num_classes=2):
 
-        self._label_array_table = label_array_table
+        self._video_index_table = video_index_table
         self._ragged_labels_data = ragged_labels_data
+        self._ragged_transitions_data = ragged_transitions_data
+        self._ragged_instant_transitions_data = ragged_instant_transitions_data
         self._video_frame_count_table = video_frame_count_table
         self._audio_frame_count_table = audio_frame_count_table
         self._sequence_length = sequence_length
         self._target_shape = target_shape
+        self._num_classes = num_classes
 
         self._VIDEO_FRAME_RATE = tf.cast(30 ,dtype=tf.float32)
         self._AUDIO_SAMPLE_RATE = tf.cast(16000, dtype=tf.float32)
@@ -49,7 +55,13 @@ class ParallelFrameGenerator:
         self._AUDIO_SAMPLES_OVERFLOW = tf.cast(tf.cast(0.5, dtype=tf.float32) * self._VIDEO_FRAME_TIME * self._AUDIO_SAMPLE_RATE, dtype=tf.int32)
         self._VIDEO_FRAME_HOP = tf.cast(tf.math.floor((self._YAMNET_FRAME_TIME * self._VIDEO_FRAME_RATE) / tf.cast(self._VIDEO_FRAMES_PER_AUDIO, dtype=tf.float32)), dtype=tf.int32)
 
+        self._TRANSITION_SHIFT = tf.constant([0.7, 0.95], dtype=tf.float32)
+        self._MAX_AGE_IN_SEQ = tf.constant(0.2, dtype=tf.float32)
+        self._CLASS_PROBABILITIES = tf.math.log([[0.25, 0.25, 0.5]])
+
     def get_frame(self, video_path):
+
+        video_index = self._video_index_table.lookup(video_path)
 
         video_frames = tf.strings.join([video_path, "video_frames"], separator="/")
         audio_file = tf.strings.join([video_path, "audio_16khz.wav"], separator="/")
@@ -72,7 +84,7 @@ class ParallelFrameGenerator:
         min_video_idx = tf.cast(tf.math.ceil(self._AUDIO_SAMPLES_OVERFLOW / audio_per_video) + 1, dtype=tf.int32)
         max_video_idx = total_video_frames - self._sequence_length * self._VIDEO_FRAMES_PER_AUDIO * self._VIDEO_FRAME_HOP
 
-        start_video_idx = tf.random.uniform(shape=[], minval=min_video_idx, maxval=max_video_idx+1, dtype=tf.int32)
+        start_video_idx = self._get_start_index(video_index, min_video_idx, max_video_idx)
         end_video_idx = start_video_idx + self._sequence_length * self._VIDEO_FRAMES_PER_AUDIO * self._VIDEO_FRAME_HOP
         sequence_indices = tf.range(start_video_idx, end_video_idx, self._VIDEO_FRAME_HOP)
 
@@ -91,20 +103,77 @@ class ParallelFrameGenerator:
         audio_segment = tf.reduce_mean(audio_segment, axis=0)
         # processed_audio_segment = self._get_processed_audio(audio_segment, frame_step)
 
-        index = self._label_array_table.lookup(video_path)
-        label_array = tf.gather(self._ragged_labels_data, index)
+        label_array = tf.gather(self._ragged_labels_data, video_index)
         labels = tf.gather(label_array, sequence_indices, axis=0)
+
+        label = self._get_final_label(labels)
+
+        return (audio_segment, video_sequence), label
+
+    def _get_final_label(self, labels):
 
         transition_check = tf.equal(labels, 2)
         contains_transition = tf.reduce_any(transition_check)
-        if contains_transition:
-            label = 2
-        else:
+        if contains_transition: # has black frame(s)
+            oldest_transition = tf.cast(tf.argmax(tf.cast(transition_check, tf.int32)) + 1, dtype=tf.int32)
+            age_in_sequence = tf.divide(self._sequence_length * self._VIDEO_FRAMES_PER_AUDIO - oldest_transition, self._sequence_length * self._VIDEO_FRAMES_PER_AUDIO)
+            is_recent = tf.less_equal(tf.cast(age_in_sequence, dtype=tf.float32), self._MAX_AGE_IN_SEQ)
+            if is_recent:
+                label = 2
+            else: # transition is NOT recent, choose most recent frame as the label
+                label = labels[-1]
+        else: # no black frame(s)
             unique_values, _, counts = tf.compat.v1.unique_with_counts(labels)
-            max_idx = tf.math.argmax(counts)
-            label = unique_values[max_idx]
+            if tf.equal(tf.shape(unique_values)[0], 1): # all labels in entire sequence are the same
+                label = unique_values[0]
+            else:
+                recent_mask = tf.equal(labels, labels[-1])
+                oldest_recent = tf.cast(tf.argmax(tf.cast(recent_mask, tf.int32)) + 1, dtype=tf.int32)
+                age_in_sequence = tf.divide(self._sequence_length * self._VIDEO_FRAMES_PER_AUDIO - oldest_recent, self._sequence_length * self._VIDEO_FRAMES_PER_AUDIO)
+                is_recent = tf.less_equal(tf.cast(age_in_sequence, dtype=tf.float32), self._MAX_AGE_IN_SEQ)
+                if is_recent: # instant transition
+                    label = 2
+                else:
+                    label = labels[-1]
 
-        return (audio_segment, video_sequence), label
+        return label
+
+    def _get_start_index(self, video_index, min_video_idx, max_video_idx):
+
+        # random_class = tf.random.uniform(shape=[], minval=0, maxval=self._num_classes, dtype=tf.int32)
+        random_class_matrix = tf.random.categorical(self._CLASS_PROBABILITIES, num_samples=1, dtype=tf.int32)
+        random_class = random_class_matrix[0, 0]
+        if tf.equal(random_class, 2):
+
+            transitions = tf.gather(self._ragged_transitions_data, video_index)
+            instant_transitions = tf.gather(self._ragged_instant_transitions_data, video_index)
+            num_transtion_frames = tf.shape(transitions)[0]
+            num_instant_transitions = tf.shape(instant_transitions)[0]
+
+            has_transitions = tf.greater(num_transtion_frames, 0)
+            has_instant_transitions = tf.greater(num_instant_transitions, 0)
+            if tf.logical_or(has_transitions, has_instant_transitions):
+                if has_instant_transitions:
+                    random_transition_idx = tf.random.uniform(shape=[], minval=0, maxval=num_instant_transitions, dtype=tf.int32)
+                    transition_frame = tf.gather(instant_transitions, random_transition_idx)[0]
+                else: # has_transitions
+                    random_transition_idx = tf.random.uniform(shape=[], minval=0, maxval=num_transtion_frames, dtype=tf.int32)
+                    transition_frame = tf.gather(transitions, random_transition_idx)
+
+                shift_scale = tf.random.uniform(shape=[], minval=self._TRANSITION_SHIFT[0], maxval=self._TRANSITION_SHIFT[1], dtype=tf.float32)
+                shift_from_transition = tf.cast(tf.math.floor(shift_scale * tf.cast(self._sequence_length * self._VIDEO_FRAMES_PER_AUDIO * self._VIDEO_FRAME_HOP, dtype=tf.float32)), dtype=tf.int32)
+                greater_than_min = tf.greater_equal(transition_frame - shift_from_transition, min_video_idx)
+                less_than_max = tf.less_equal(transition_frame - shift_from_transition, max_video_idx)
+                if tf.logical_and(greater_than_min, less_than_max):
+                    start_video_idx = transition_frame - shift_from_transition
+                else:
+                    start_video_idx = tf.random.uniform(shape=[], minval=min_video_idx, maxval=max_video_idx+1, dtype=tf.int32)
+            else:
+                start_video_idx = tf.random.uniform(shape=[], minval=min_video_idx, maxval=max_video_idx+1, dtype=tf.int32)
+        else:
+            start_video_idx = tf.random.uniform(shape=[], minval=min_video_idx, maxval=max_video_idx+1, dtype=tf.int32)
+        
+        return start_video_idx
     
     def _get_video_sequence(self, video_path):
 

@@ -23,5 +23,6 @@
     "total_content_frames": 4034,
     "audio_sample_rate": 48000,
     "total_audio_frames": 14400512,
-    "total_audio_frames_16khz": 4800171
+    "total_audio_frames_16khz": 4800171,
+    "instant_transitions": []
 }
