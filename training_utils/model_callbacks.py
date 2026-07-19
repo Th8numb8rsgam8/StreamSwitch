@@ -14,13 +14,16 @@ def create_checkpoint_callback(base_path):
     os.makedirs(CHECKPOINT_DIR, exist_ok=True)
 
     # Define the file pattern template
-    checkpoint_path = CHECKPOINT_DIR.joinpath("cp-{epoch:04d}.weights.h5")
+    checkpoint_path = CHECKPOINT_DIR.joinpath("SSAdNN.keras")
 
     # Create the Keras callback
     checkpoint_callback = tf.keras.callbacks.ModelCheckpoint(
         filepath=checkpoint_path, 
         verbose=1, 
-        save_weights_only=True,
+        save_weights_only=False,
+        save_best_only=True,
+        monitor='val_accuracy',
+        mode='max',
         save_freq='epoch' # Saves every epoch
     )
 

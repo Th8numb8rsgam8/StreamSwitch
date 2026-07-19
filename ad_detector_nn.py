@@ -1,11 +1,13 @@
 import tarfile
 import tempfile
+from pathlib import Path
 import tensorflow as tf
 import tensorflow_hub as hub
 from tensorflow.keras import layers, Model, utils, applications
 
 import pdb
 
+@tf.keras.utils.register_keras_serializable(package="Custom")
 class AdDetectorNN(Model):
 
     def __init__(
@@ -15,9 +17,10 @@ class AdDetectorNN(Model):
         video_frames_per_audio, 
         num_classes,
         mobilenet_weights,
-        yamnet_weights):
+        yamnet_weights,
+        **kwargs):
 
-        super(AdDetectorNN, self).__init__()
+        super(AdDetectorNN, self).__init__(**kwargs)
         # self.videoNN = self._video_neural_net_architecture(sequence_length, video_frame_shape)
         # self.audioNN = self._audio_neural_net_architecture(audio_frame_shape)
         # self.final_layer = layers.Dense(units=num_classes, activation='softmax', name='final_layer', dtype='float32')
@@ -29,8 +32,8 @@ class AdDetectorNN(Model):
         self._VIDEO_INPUT_SHAPE = (self._SEQ_LEN * self._FRAMES_PER_STEP, *self._VIDEO_FRAME_SHAPE)
         self._AUDIO_INPUT_SHAPE = (7680 * (self._SEQ_LEN + 1),)
 
-        self._mobilenet_location = mobilenet_weights
-        self._yamnet_location = yamnet_weights
+        self._mobilenet_location = Path(mobilenet_weights)
+        self._yamnet_location = Path(yamnet_weights)
         self.NeuralNet = self._edge_device_ad_detector()
 
         # self.videoNN = self._video_neural_net_architecture(sequence_length, video_frame_shape)
@@ -87,107 +90,107 @@ class AdDetectorNN(Model):
 
         return model
 
-    def _video_neural_net_architecture(self, sequence_length, video_frame_shape):
+    # def _video_neural_net_architecture(self, sequence_length, video_frame_shape):
 
-        alexnet = self._alexnet_cnn(video_frame_shape)
-        sequence_input = layers.Input(shape=(sequence_length, *video_frame_shape), name='video_input')
-        time_distributed = layers.TimeDistributed(alexnet, name="Time_Distributed_AlexNet")(sequence_input)
-        sequence_output = layers.LSTM(units=64, return_sequences=False)(time_distributed)
-        model = Model(inputs=sequence_input, outputs=sequence_output, name="Video_Sequence_Model")
+    #     alexnet = self._alexnet_cnn(video_frame_shape)
+    #     sequence_input = layers.Input(shape=(sequence_length, *video_frame_shape), name='video_input')
+    #     time_distributed = layers.TimeDistributed(alexnet, name="Time_Distributed_AlexNet")(sequence_input)
+    #     sequence_output = layers.LSTM(units=64, return_sequences=False)(time_distributed)
+    #     model = Model(inputs=sequence_input, outputs=sequence_output, name="Video_Sequence_Model")
 
-        # utils.plot_model(
-        #     model,
-        #     show_shapes=True,
-        #     show_layer_names=True,
-        #     expand_nested=True
-        # )
+    #     # utils.plot_model(
+    #     #     model,
+    #     #     show_shapes=True,
+    #     #     show_layer_names=True,
+    #     #     expand_nested=True
+    #     # )
 
-        return model
+    #     return model
     
-    def _alexnet_cnn(self, video_frame_shape):
+    # def _alexnet_cnn(self, video_frame_shape):
 
-        image_input = layers.Input(shape=video_frame_shape, name='image_input')
+    #     image_input = layers.Input(shape=video_frame_shape, name='image_input')
 
-        # 1st Convolutional Layer
-        x = layers.Conv2D(filters=96, kernel_size=(11, 11), strides=(4, 4), padding='valid', name="video_conv_1")(image_input)
-        x = layers.BatchNormalization()(x)
-        x = layers.Activation('relu')(x)
-        x = layers.MaxPooling2D(pool_size=(3, 3), strides=(2, 2), padding='valid', name="video_pool_1")(x)
+    #     # 1st Convolutional Layer
+    #     x = layers.Conv2D(filters=96, kernel_size=(11, 11), strides=(4, 4), padding='valid', name="video_conv_1")(image_input)
+    #     x = layers.BatchNormalization()(x)
+    #     x = layers.Activation('relu')(x)
+    #     x = layers.MaxPooling2D(pool_size=(3, 3), strides=(2, 2), padding='valid', name="video_pool_1")(x)
 
-        # 2nd Convolutional Layer
-        x = layers.Conv2D(filters=256, kernel_size=(5, 5), strides=(1, 1), padding='same',name="video_conv_2")(x)
-        x = layers.BatchNormalization()(x)
-        x = layers.Activation('relu')(x)
-        x = layers.MaxPooling2D(pool_size=(3, 3), strides=(2, 2), padding='valid', name="video_pool_2")(x)
+    #     # 2nd Convolutional Layer
+    #     x = layers.Conv2D(filters=256, kernel_size=(5, 5), strides=(1, 1), padding='same',name="video_conv_2")(x)
+    #     x = layers.BatchNormalization()(x)
+    #     x = layers.Activation('relu')(x)
+    #     x = layers.MaxPooling2D(pool_size=(3, 3), strides=(2, 2), padding='valid', name="video_pool_2")(x)
 
-        # 3rd Convolutional Layer
-        x = layers.Conv2D(filters=384, kernel_size=(3, 3), strides=(1, 1), padding='same', name="video_conv_3")(x)
-        x = layers.BatchNormalization()(x)
-        x = layers.Activation('relu')(x)
+    #     # 3rd Convolutional Layer
+    #     x = layers.Conv2D(filters=384, kernel_size=(3, 3), strides=(1, 1), padding='same', name="video_conv_3")(x)
+    #     x = layers.BatchNormalization()(x)
+    #     x = layers.Activation('relu')(x)
 
-        # 4th Convolutional Layer
-        x = layers.Conv2D(filters=384, kernel_size=(3, 3), strides=(1, 1), padding='same', name="video_conv_4")(x)
-        x = layers.BatchNormalization()(x)
-        x = layers.Activation('relu')(x)
+    #     # 4th Convolutional Layer
+    #     x = layers.Conv2D(filters=384, kernel_size=(3, 3), strides=(1, 1), padding='same', name="video_conv_4")(x)
+    #     x = layers.BatchNormalization()(x)
+    #     x = layers.Activation('relu')(x)
 
-        # 5th Convolutional Layer
-        x = layers.Conv2D(filters=256, kernel_size=(3, 3), strides=(1, 1), padding='same', name="video_conv_5")(x)
-        x = layers.BatchNormalization()(x)
-        x = layers.Activation('relu')(x)
-        x = layers.MaxPooling2D(pool_size=(3, 3), strides=(2, 2), padding='valid', name="video_pool_3")(x)
+    #     # 5th Convolutional Layer
+    #     x = layers.Conv2D(filters=256, kernel_size=(3, 3), strides=(1, 1), padding='same', name="video_conv_5")(x)
+    #     x = layers.BatchNormalization()(x)
+    #     x = layers.Activation('relu')(x)
+    #     x = layers.MaxPooling2D(pool_size=(3, 3), strides=(2, 2), padding='valid', name="video_pool_3")(x)
 
-        # Flatten for fully connected layers
-        x = layers.Flatten()(x)
+    #     # Flatten for fully connected layers
+    #     x = layers.Flatten()(x)
 
-        # 1st Fully Connected Layer
-        x = layers.Dense(units=4096, activation='relu', name="video_dense_1")(x)
-        x = layers.Dropout(0.5, name="video_dropout_1")(x)
+    #     # 1st Fully Connected Layer
+    #     x = layers.Dense(units=4096, activation='relu', name="video_dense_1")(x)
+    #     x = layers.Dropout(0.5, name="video_dropout_1")(x)
 
-        # 2nd Fully Connected Layer
-        x = layers.Dense(units=4096, activation='relu', name="video_dense_2")(x)
-        outputs = layers.Dropout(0.5, name="video_dropout_2")(x)
+    #     # 2nd Fully Connected Layer
+    #     x = layers.Dense(units=4096, activation='relu', name="video_dense_2")(x)
+    #     outputs = layers.Dropout(0.5, name="video_dropout_2")(x)
 
-        model = Model(inputs=image_input, outputs=outputs, name="alexnet_architecture_nn")
+    #     model = Model(inputs=image_input, outputs=outputs, name="alexnet_architecture_nn")
 
-        return model
+    #     return model
     
-    def _audio_neural_net_architecture(self, audio_frame_shape):
+    # def _audio_neural_net_architecture(self, audio_frame_shape):
 
-        audio_input = layers.Input(shape=audio_frame_shape, name='audio_input')
+    #     audio_input = layers.Input(shape=audio_frame_shape, name='audio_input')
 
-        x = layers.Conv2D(filters=24, kernel_size=(3, 3), strides=(1, 1), padding='valid', name="audio_conv_1")(audio_input)
-        x = layers.BatchNormalization()(x)
-        x = layers.Activation('relu')(x)
-        x = layers.MaxPooling2D(pool_size=(3, 3), strides=(2, 2), padding='valid', name="audio_pool_1")(x)
+    #     x = layers.Conv2D(filters=24, kernel_size=(3, 3), strides=(1, 1), padding='valid', name="audio_conv_1")(audio_input)
+    #     x = layers.BatchNormalization()(x)
+    #     x = layers.Activation('relu')(x)
+    #     x = layers.MaxPooling2D(pool_size=(3, 3), strides=(2, 2), padding='valid', name="audio_pool_1")(x)
 
-        x = layers.Conv2D(filters=64, kernel_size=(5, 5), strides=(1, 1), padding='same', name="audio_conv_2")(x)
-        x = layers.BatchNormalization()(x)
-        x = layers.Activation('relu')(x)
-        x = layers.MaxPooling2D(pool_size=(3, 3), strides=(2, 2), padding='valid', name="audio_pool_2")(x)
+    #     x = layers.Conv2D(filters=64, kernel_size=(5, 5), strides=(1, 1), padding='same', name="audio_conv_2")(x)
+    #     x = layers.BatchNormalization()(x)
+    #     x = layers.Activation('relu')(x)
+    #     x = layers.MaxPooling2D(pool_size=(3, 3), strides=(2, 2), padding='valid', name="audio_pool_2")(x)
 
-        x = layers.Conv2D(filters=96, kernel_size=(3, 3), strides=(1, 1), padding='same', name="audio_conv_3")(x)
-        x = layers.BatchNormalization()(x)
-        x = layers.Activation('relu')(x)
+    #     x = layers.Conv2D(filters=96, kernel_size=(3, 3), strides=(1, 1), padding='same', name="audio_conv_3")(x)
+    #     x = layers.BatchNormalization()(x)
+    #     x = layers.Activation('relu')(x)
 
-        x = layers.Conv2D(filters=96, kernel_size=(3, 3), strides=(1, 1), padding='same', name="audio_conv_4")(x)
-        x = layers.BatchNormalization()(x)
-        x = layers.Activation('relu')(x)
+    #     x = layers.Conv2D(filters=96, kernel_size=(3, 3), strides=(1, 1), padding='same', name="audio_conv_4")(x)
+    #     x = layers.BatchNormalization()(x)
+    #     x = layers.Activation('relu')(x)
 
-        x = layers.Conv2D(filters=64, kernel_size=(3, 3), strides=(1, 1), padding='same', name="audio_conv_5")(x)
-        x = layers.BatchNormalization()(x)
-        x = layers.Activation('relu')(x)
+    #     x = layers.Conv2D(filters=64, kernel_size=(3, 3), strides=(1, 1), padding='same', name="audio_conv_5")(x)
+    #     x = layers.BatchNormalization()(x)
+    #     x = layers.Activation('relu')(x)
 
-        x = layers.Flatten()(x)
+    #     x = layers.Flatten()(x)
 
-        x = layers.Dense(units=1024, activation='relu', name="audio_dense_1")(x)
-        x = layers.Dropout(0.5, name="audio_dropout_1")(x)
+    #     x = layers.Dense(units=1024, activation='relu', name="audio_dense_1")(x)
+    #     x = layers.Dropout(0.5, name="audio_dropout_1")(x)
 
-        x = layers.Dense(units=1024, activation='relu', name="audio_dense_2")(x)
-        outputs = layers.Dropout(0.5, name="audio_dropout_2")(x)
+    #     x = layers.Dense(units=1024, activation='relu', name="audio_dense_2")(x)
+    #     outputs = layers.Dropout(0.5, name="audio_dropout_2")(x)
 
-        model = Model(inputs=audio_input, outputs=outputs, name="audio_architecture_nn")
+    #     model = Model(inputs=audio_input, outputs=outputs, name="audio_architecture_nn")
 
-        return model
+    #     return model
 
     def call(self, inputs):
 
@@ -200,7 +203,24 @@ class AdDetectorNN(Model):
         output = self.NeuralNet(inputs)
 
         return output
+    
+    def get_config(self):
+        config = super().get_config()
+        config.update({
+            "sequence_length":  self._SEQ_LEN,
+            "video_frame_shape": self._VIDEO_FRAME_SHAPE,
+            "video_frames_per_audio": self._FRAMES_PER_STEP,
+            "num_classes": self._NUM_CLASSES,
+            "mobilenet_weights": str(self._mobilenet_location),
+            "yamnet_weights": str(self._yamnet_location)
+        })
+        return config
 
+    @classmethod 
+    def from_config(cls, config):
+        return cls(**config)
+
+@tf.keras.utils.register_keras_serializable(package="Custom")
 class TimeDistributedMobileNet(layers.Layer):
     
     def __init__(self, mobilenet_location, video_frame_shape, **kwargs):
@@ -242,6 +262,7 @@ class TimeDistributedMobileNet(layers.Layer):
 
         return video_sequence
 
+@tf.keras.utils.register_keras_serializable(package="Custom")
 class YamnetEmbeddingExtractor(layers.Layer):
 
     def __init__(self, yamnet_location, name=None, **kwargs):
@@ -276,6 +297,7 @@ class YamnetEmbeddingExtractor(layers.Layer):
         config.update({"hub_url": self.hub_url})
         return config
 
+@tf.keras.utils.register_keras_serializable(package="Custom")
 class LightweightTransformerEncoder(layers.Layer):
 
     def __init__(self, embedding_dim=128, num_heads=4, ff_dim=128, rate=0.1, **kwargs):
