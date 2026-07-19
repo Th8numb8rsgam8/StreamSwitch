@@ -45,15 +45,6 @@ class AdDetectorNN(Model):
         video_input = tf.keras.Input(shape=self._VIDEO_INPUT_SHAPE, dtype=tf.float32, name="video_frame_sequence")
         audio_input = tf.keras.Input(shape=self._AUDIO_INPUT_SHAPE, dtype=tf.float32, name="raw_audio")
 
-        # mobilenet = applications.MobileNetV3Small(
-        #     input_shape=self._VIDEO_FRAME_SHAPE, 
-        #     include_top=False, 
-        #     pooling='avg', 
-        #     weights='imagenet'
-        # )
-        # mobilenet.trainable = False
-        
-        # time_distributed = layers.TimeDistributed(mobilenet, name="Time_Distributed_MobileNet")(video_input)
         mobilenet = TimeDistributedMobileNet(self._mobilenet_location, self._VIDEO_FRAME_SHAPE)(video_input)
         reshaped_video_features = layers.Reshape((self._SEQ_LEN, self._FRAMES_PER_STEP, 576), name="reshape_video_frames")(mobilenet)
         visual_context = tf.keras.layers.Lambda(lambda x: tf.reduce_mean(x, axis=2), name="intra_step_pooling")(reshaped_video_features)
@@ -62,16 +53,30 @@ class AdDetectorNN(Model):
         yamnet = YamnetEmbeddingExtractor(self._yamnet_location, name="yamnet_layer")
         audio_embeddings = yamnet(audio_input)
 
-        fused_sequence = layers.Concatenate(axis=-1, name="video_audio_fusion")([audio_embeddings, visual_context])
+        # fused_sequence = layers.Concatenate(axis=-1, name="video_audio_fusion")([audio_embeddings, visual_context])
 
         # 4. Project into a uniform Transformer space (e.g., 128 dimensions)
         transformer_dim = 128
-        x = layers.Dense(transformer_dim, activation="relu", name="transformer_projection")(fused_sequence)
-        
+        # x = layers.Dense(transformer_dim, activation="relu", name="transformer_projection")(fused_sequence)
+
+        video_modality_bias = self.add_weight(shape=(1, 1, transformer_dim), initializer="zeros", trainable=True, name="video_modality")
+        audio_modality_bias = self.add_weight(shape=(1, 1, transformer_dim), initializer="zeros", trainable=True, name="audio_modality")
+
+        # Project each modality independently to the transformer space BEFORE joining
+        video_projected = layers.Dense(transformer_dim, activation=None, name="video_proj")(visual_context)
+        audio_projected = layers.Dense(transformer_dim, activation=None, name="audio_proj")(audio_embeddings)
+
+        # Add Modality Token Bias (Learned or Static) to help attention heads separate signals
+        video_projected = video_projected + video_modality_bias
+        audio_projected = audio_projected + audio_modality_bias
+
+        # Fuse them in the aligned space
+        fused_sequence = layers.Add(name="video_audio_fusion")([audio_projected, video_projected])
+
         # 5. Add Static Positional Encodings (TFLite converter friendly)
         positions = tf.range(start=0, limit=self._SEQ_LEN, delta=1)
         position_embeddings = layers.Embedding(input_dim=self._SEQ_LEN, output_dim=transformer_dim, name="position_embedding")(positions)
-        x = x + position_embeddings
+        x = fused_sequence + position_embeddings
 
         # 6. Apply the Lightweight Transformer Block (Replaces the GRU)
         # Using 4 heads and keeping internal dims matched at 128
@@ -322,14 +327,20 @@ class LightweightTransformerEncoder(layers.Layer):
     def call(self, inputs, training=False):
 
         # 1. Multi-Head Self-Attention + Residual
-        attn_output = self.mha(inputs, inputs, training=training)
-        attn_output = self.dropout1(attn_output, training=training)
-        out1 = self.layernorm1(inputs + attn_output)
+        norm_inputs = self.layernorm1(inputs)
+        attn_output = self.mha(norm_inputs, norm_inputs, training=training)
+        x = inputs + self.dropout1(attn_output, training=training)
+        # attn_output = self.mha(inputs, inputs, training=training)
+        # attn_output = self.dropout1(attn_output, training=training)
+        # out1 = self.layernorm1(inputs + attn_output)
         
         # 2. Feed-Forward Network + Residual
-        ffn_output = self.ffn(out1, training=training)
-        ffn_output = self.dropout2(ffn_output, training=training)
-        return self.layernorm2(out1 + ffn_output)
+        norm_x = self.layernorm2(x)
+        ffn_output = self.ffn(norm_x, training=training)
+        return x + self.dropout2(ffn_output, training=training)
+        # ffn_output = self.ffn(out1, training=training)
+        # ffn_output = self.dropout2(ffn_output, training=training)
+        # return self.layernorm2(out1 + ffn_output)
 
 ################################################################################
 
