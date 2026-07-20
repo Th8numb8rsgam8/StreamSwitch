@@ -55,9 +55,9 @@ class ParallelFrameGenerator:
         self._AUDIO_SAMPLES_OVERFLOW = tf.cast(tf.cast(0.5, dtype=tf.float32) * self._VIDEO_FRAME_TIME * self._AUDIO_SAMPLE_RATE, dtype=tf.int32)
         self._VIDEO_FRAME_HOP = tf.cast(tf.math.floor((self._YAMNET_FRAME_TIME * self._VIDEO_FRAME_RATE) / tf.cast(self._VIDEO_FRAMES_PER_AUDIO, dtype=tf.float32)), dtype=tf.int32)
 
-        self._TRANSITION_SHIFT = tf.constant([0.7, 0.95], dtype=tf.float32)
+        self._TRANSITION_SHIFT = tf.constant([0.1, 0.95], dtype=tf.float32)
         self._MAX_AGE_IN_SEQ = tf.constant(0.2, dtype=tf.float32)
-        self._CLASS_PROBABILITIES = tf.math.log([[0.25, 0.25, 0.5]])
+        self._CLASS_PROBABILITIES = tf.math.log([[0.33, 0.33, 0.34]])
 
     def get_frame(self, video_path):
 
@@ -110,33 +110,50 @@ class ParallelFrameGenerator:
 
         return (audio_segment, video_sequence), label
 
+    # def _get_final_label(self, labels):
+
+    #     transition_check = tf.equal(labels, 2)
+    #     contains_transition = tf.reduce_any(transition_check)
+    #     if contains_transition: # has black frame(s)
+    #         oldest_transition = tf.cast(tf.argmax(tf.cast(transition_check, tf.int32)) + 1, dtype=tf.int32)
+    #         age_in_sequence = tf.divide(self._sequence_length * self._VIDEO_FRAMES_PER_AUDIO - oldest_transition, self._sequence_length * self._VIDEO_FRAMES_PER_AUDIO)
+    #         is_recent = tf.less_equal(tf.cast(age_in_sequence, dtype=tf.float32), self._MAX_AGE_IN_SEQ)
+    #         if is_recent:
+    #             label = 2
+    #         else: # transition is NOT recent, choose most recent frame as the label
+    #             label = labels[-1]
+    #     else: # no black frame(s)
+    #         unique_values, _, counts = tf.compat.v1.unique_with_counts(labels)
+    #         if tf.equal(tf.shape(unique_values)[0], 1): # all labels in entire sequence are the same
+    #             label = unique_values[0]
+    #         else:
+    #             recent_mask = tf.equal(labels, labels[-1])
+    #             oldest_recent = tf.cast(tf.argmax(tf.cast(recent_mask, tf.int32)) + 1, dtype=tf.int32)
+    #             age_in_sequence = tf.divide(self._sequence_length * self._VIDEO_FRAMES_PER_AUDIO - oldest_recent, self._sequence_length * self._VIDEO_FRAMES_PER_AUDIO)
+    #             is_recent = tf.less_equal(tf.cast(age_in_sequence, dtype=tf.float32), self._MAX_AGE_IN_SEQ)
+    #             if is_recent: # instant transition
+    #                 label = 2
+    #             else:
+    #                 label = labels[-1]
+
+    #     return label
+
     def _get_final_label(self, labels):
 
-        transition_check = tf.equal(labels, 2)
-        contains_transition = tf.reduce_any(transition_check)
-        if contains_transition: # has black frame(s)
-            oldest_transition = tf.cast(tf.argmax(tf.cast(transition_check, tf.int32)) + 1, dtype=tf.int32)
-            age_in_sequence = tf.divide(self._sequence_length * self._VIDEO_FRAMES_PER_AUDIO - oldest_transition, self._sequence_length * self._VIDEO_FRAMES_PER_AUDIO)
-            is_recent = tf.less_equal(tf.cast(age_in_sequence, dtype=tf.float32), self._MAX_AGE_IN_SEQ)
-            if is_recent:
-                label = 2
-            else: # transition is NOT recent, choose most recent frame as the label
-                label = labels[-1]
-        else: # no black frame(s)
-            unique_values, _, counts = tf.compat.v1.unique_with_counts(labels)
-            if tf.equal(tf.shape(unique_values)[0], 1): # all labels in entire sequence are the same
-                label = unique_values[0]
-            else:
-                recent_mask = tf.equal(labels, labels[-1])
-                oldest_recent = tf.cast(tf.argmax(tf.cast(recent_mask, tf.int32)) + 1, dtype=tf.int32)
-                age_in_sequence = tf.divide(self._sequence_length * self._VIDEO_FRAMES_PER_AUDIO - oldest_recent, self._sequence_length * self._VIDEO_FRAMES_PER_AUDIO)
-                is_recent = tf.less_equal(tf.cast(age_in_sequence, dtype=tf.float32), self._MAX_AGE_IN_SEQ)
-                if is_recent: # instant transition
-                    label = 2
-                else:
-                    label = labels[-1]
+        # Check for black frames (class 2)
+        has_black_frame = tf.reduce_any(tf.equal(labels, 2))
 
-        return label
+        # Check for instant transition (contains both 0 and 1)
+        has_class_0 = tf.reduce_any(tf.equal(labels, 0))
+        has_class_1 = tf.reduce_any(tf.equal(labels, 1))
+        has_instant_transition = tf.logical_and(has_class_0, has_class_1)
+
+        # If any transition indicator is present in the sequence
+        if tf.logical_or(has_black_frame, has_instant_transition):
+          return tf.constant(2, dtype=tf.int32)
+
+        # Otherwise return the majority/final frame label
+        return labels[-1]
 
     def _get_start_index(self, video_index, min_video_idx, max_video_idx):
 
