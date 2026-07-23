@@ -1,5 +1,6 @@
 import io
 import os
+from pathlib import Path
 import numpy as np
 import tensorflow as tf
 import seaborn as sns
@@ -8,13 +9,14 @@ from sklearn.metrics import confusion_matrix
 
 import pdb
 
-def create_checkpoint_callback(base_path):
+def create_checkpoint_callback(checkpoint_file_name):
 
-    CHECKPOINT_DIR = base_path.joinpath("checkpoints")
+    CHECKPOINT_DIR = Path(os.environ["SM_MODEL_DIR"]).parent.joinpath("checkpoints")
+    # CHECKPOINT_DIR = base_path.joinpath("checkpoints")
     os.makedirs(CHECKPOINT_DIR, exist_ok=True)
 
     # Define the file pattern template
-    checkpoint_path = CHECKPOINT_DIR.joinpath("SSAdNN.keras")
+    checkpoint_path = CHECKPOINT_DIR.joinpath(checkpoint_file_name)
 
     # Create the Keras callback
     checkpoint_callback = tf.keras.callbacks.ModelCheckpoint(
@@ -74,10 +76,10 @@ class TensorboardConfusionMatrix:
         cm_image = self._plot_to_image(fig)
 
         # 5. Write it to the SageMaker TensorBoard directory
-        # log_dir = "/opt/ml/output/tensorboard"
-        log_dir = "tensorboard"
+        log_dir = Path(os.environ["SM_OUTPUT_DIR"]).joinpath("tensorboard")
+        # log_dir = "tensorboard"
         os.makedirs(log_dir, exist_ok=True)
-        file_writer = tf.summary.create_file_writer(log_dir)
+        file_writer = tf.summary.create_file_writer(str(log_dir))
 
         with file_writer.as_default():
             tf.summary.image("Validation/Confusion_Matrix", cm_image, step=0)

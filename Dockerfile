@@ -49,6 +49,9 @@ RUN apt-get install -y --no-install-recommends \
 RUN pip install sagemaker-training==5.1.1
 RUN pip install tensorboard
 RUN pip install tensorflow_hub
+RUN pip install scikit-learn==1.8.0
+RUN pip install seaborn==0.13.2
+RUN pip install matplotlib==3.10.9
 RUN pip install --upgrade --force-reinstall cryptography pyOpenSSL
 
 # Install Python packages into Anaconda environment
