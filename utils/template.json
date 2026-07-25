@@ -1,0 +1,42 @@
+{
+    "source": "YouTubeTV",
+    "channel": "Fox",
+    "content": {
+        "genre": "live_sports",
+        "detail": "soccer,world_cup",
+        "length": "00:06:00"
+    },
+    "transitions": [
+        3787,
+        9360,
+        9361,
+        9362,
+        9363,
+        9364,
+        9365,
+        9366,
+        9367,
+        9368,
+        9369,
+        9370,
+        9371,
+        9372,
+        9373,
+        9374,
+        9375,
+        9376,
+        9377,
+        9378,
+        9379,
+        9380
+    ],
+    "total_video_frames": 10800,
+    "total_ad_frames": 5572,
+    "total_content_frames": 5206,
+    "audio_sample_rate": 48000,
+    "total_audio_frames": 17281024,
+    "total_audio_frames_16khz": 5760341,
+    "instant_transitions": [],
+    "dataset_generation": 2,
+    "set_type": ""
+}

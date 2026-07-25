@@ -5,8 +5,8 @@ from datetime import datetime
 
 import pdb
 
-cwd = Path(os.getcwd())
-metadata_files = [item for item in cwd.rglob("*.json") if item.parent != cwd]
+training_data_dir = Path(os.getcwd()).parent.joinpath("training_data")
+metadata_files = [item for item in training_data_dir.rglob("*.json")]
 
 total_time = 0
 total_ad_frames = 0
@@ -28,7 +28,16 @@ for metadata_file in metadata_files:
         total_time += num_seconds
 
 total_frames = total_ad_frames + total_content_frames + total_transition_frames
-print(f"Total hours of data collected: {total_time / 3600}")
+
+hours_decimal = total_time / 3600
+hours = int(hours_decimal)
+minutes_decimal = (hours_decimal - hours) * 60
+minutes = int(minutes_decimal)
+seconds_decimal = (minutes_decimal - minutes) * 60
+seconds = int(seconds_decimal)
+milliseconds = int((seconds_decimal - seconds) * 1000)
+formatted_time = f"{hours:02d}:{minutes:02d}:{seconds:02d}.{milliseconds:03d}"
+print(f"Total hours of data collected: {formatted_time}")
 print(f'''
     AD FRAMES {round(100 * total_ad_frames / total_frames, 1)}%,
     CONTENT FRAMES {round(100 * total_content_frames / total_frames, 1)}%,
