@@ -1,8 +1,15 @@
+import sys
+from pathlib import Path
 import numpy as np
 import tensorflow as tf
 import tensorflow_hub as hub
 import matplotlib.pyplot as plt
 import csv
+from yamnet_architecture import YAMNetArchitecture
+
+sys.path.append(str(Path(__file__).parent.parent.joinpath("yamnet")))
+from features import waveform_to_log_mel_spectrogram_patches, pad_waveform
+from params import Params
 
 import pdb
 
@@ -17,17 +24,93 @@ def class_names_from_csv(class_map_csv_text):
 
     return class_names
 
+LOCAL_YAMNET = "yamnet_v1.tar.gz"
+local_yamnet_file = Path(__file__).parent.parent.joinpath("local_weights", "yamnet", LOCAL_YAMNET)
 # yamnet = hub.load('https://tfhub.dev/google/yamnet/1')
 yamnet = hub.load('https://www.kaggle.com/models/google/yamnet/TensorFlow2/yamnet/1')
+yamnet_custom = YAMNetArchitecture(local_yamnet_file).Model
+
+official_weights = {w.name.split(":")[0] : w.numpy() for w in yamnet._yamnet.variables}
+
+tensors_equal = 0
+shapes_match = 0
+for layer in yamnet_custom.layers:
+    name = layer.name
+    if '_depthwise_conv_bn' in name:
+        tf_prefix = name.replace('_depthwise_conv_bn', '/depthwise_conv/bn')
+    elif '_pointwise_conv_bn' in name:
+        tf_prefix = name.replace('_pointwise_conv_bn', '/pointwise_conv/bn')
+    elif '_conv_bn' in name:
+        tf_prefix = name.replace('_conv_bn', '/conv/bn')
+    elif '_' in name:
+        tf_prefix = name.replace('_', '/', 1)
+    else:
+        tf_prefix = name
+
+    # 1. Assign Conv2D / DepthwiseConv2D Kernels
+    if isinstance(layer, (tf.keras.layers.Conv2D, tf.keras.layers.DepthwiseConv2D)):
+        for var_suffix in ['/kernel', '/depthwise_kernel']:
+            key = tf_prefix + var_suffix
+            if key in official_weights:
+                all_equal = np.equal(layer.weights[0], official_weights[key]).all()
+                same_shape = layer.weights[0].shape == official_weights[key].shape
+                if all_equal:
+                    tensors_equal += 1
+                if same_shape:
+                    shapes_match += 1
+                break
+
+    # 2. Assign BatchNormalization Tensors (beta, moving_mean, moving_variance)
+    elif isinstance(layer, tf.keras.layers.BatchNormalization):
+        if f"{tf_prefix}/beta" in official_weights:
+            all_equal = np.equal(layer.beta, official_weights[f"{tf_prefix}/beta"]).all()
+            same_shape = layer.beta.shape == official_weights[f"{tf_prefix}/beta"].shape
+            if all_equal:
+                tensors_equal += 1
+            if same_shape:
+                shapes_match += 1
+
+        if f"{tf_prefix}/moving_mean" in official_weights:
+            all_equal = np.equal(layer.moving_mean, official_weights[f"{tf_prefix}/moving_mean"]).all()
+            same_shape = layer.moving_mean.shape == official_weights[f"{tf_prefix}/moving_mean"].shape
+            if all_equal:
+                tensors_equal += 1
+            if same_shape:
+                shapes_match += 1
+
+        if f"{tf_prefix}/moving_variance" in official_weights:
+            all_equal = np.equal(layer.moving_variance, official_weights[f"{tf_prefix}/moving_variance"]).all()
+            same_shape = layer.moving_variance.shape  == official_weights[f"{tf_prefix}/moving_variance"].shape
+            if all_equal:
+                tensors_equal += 1
+            if same_shape:
+                shapes_match += 1
 
 class_map_path = yamnet.class_map_path().numpy()
 class_names = class_names_from_csv(class_map_path)
 
-audio_binary = tf.io.read_file("audio_16khz.wav")
+audio_file = Path(__file__).parent.parent.joinpath("training_data", "023d93ac-cbe0-47aa-a91c-06b3d8889e2c", "audio_16khz.wav")
+audio_binary = tf.io.read_file(str(audio_file))
 audio, audio_sample_rate = tf.audio.decode_wav(audio_binary)
 audio = tf.reduce_mean(audio, axis=1)
+scores, embeddings, spectrogram = yamnet(audio[:84480])
 
-scores, embeddings, spectrogram = yamnet(audio[:15599])
+Params.tflite_compatible = True
+waveform_padded = pad_waveform(audio[:84480], Params)
+log_mel_spectrogram, features = waveform_to_log_mel_spectrogram_patches(waveform_padded, Params)
+
+# Check intermediate layer outputs cleanly using functional Keras Model
+relu_layers = [l.name for l in yamnet_custom.layers if 'relu' in l.name or 'pooling' in l.name]
+for name in relu_layers:
+    sub_model = tf.keras.Model(inputs=yamnet_custom.input, outputs=yamnet_custom.get_layer(name).output)
+    
+    # Run forward pass explicitly with training=False
+    out = sub_model(features, training=False)
+    
+    sat_count = tf.reduce_sum(tf.cast(out == 6.0, tf.int32)).numpy()
+    total = tf.size(out).numpy()
+    pct = (sat_count / total) * 100
+    print(f"{name:32s} | Min: {tf.reduce_min(out):6.2f} | Max: {tf.reduce_max(out):6.2f} | Saturated (==6.0): {sat_count:5d} ({pct:5.1f}%)")
 
 pdb.set_trace()
 scores_np = scores.numpy()

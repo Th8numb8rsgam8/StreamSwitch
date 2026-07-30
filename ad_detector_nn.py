@@ -1,9 +1,11 @@
-import tarfile
 import tempfile
+import tarfile
 from pathlib import Path
 import tensorflow as tf
 import tensorflow_hub as hub
 from tensorflow.keras import layers, Model, utils, applications
+from utils import YAMNetArchitecture
+from yamnet_official import Params
 
 import pdb
 
@@ -16,24 +18,26 @@ class AdDetectorNN(Model):
         video_frame_shape, 
         video_frames_per_audio, 
         num_classes,
-        mobilenet_weights,
-        yamnet_weights,
+        mobilenet_weights=None,
+        yamnet_weights=None,
         **kwargs):
 
         super(AdDetectorNN, self).__init__(**kwargs)
         # self.videoNN = self._video_neural_net_architecture(sequence_length, video_frame_shape)
         # self.audioNN = self._audio_neural_net_architecture(audio_frame_shape)
         # self.final_layer = layers.Dense(units=num_classes, activation='softmax', name='final_layer', dtype='float32')
+        self._params = Params()
 
         self._SEQ_LEN = sequence_length
         self._FRAMES_PER_STEP = video_frames_per_audio
         self._VIDEO_FRAME_SHAPE = video_frame_shape
         self._NUM_CLASSES = num_classes
         self._VIDEO_INPUT_SHAPE = (self._SEQ_LEN * self._FRAMES_PER_STEP, *self._VIDEO_FRAME_SHAPE)
-        self._AUDIO_INPUT_SHAPE = (7680 * (self._SEQ_LEN + 1),)
+        # self._AUDIO_INPUT_SHAPE = (7680 * (self._SEQ_LEN + 1),)
+        self._SPECTRAL_FEATURES_SHAPE = (self._SEQ_LEN, self._params.patch_frames, self._params.patch_bands)
 
-        self._mobilenet_location = Path(mobilenet_weights)
-        self._yamnet_location = Path(yamnet_weights)
+        self._mobilenet_location = Path(mobilenet_weights) if mobilenet_weights else None
+        self._yamnet_location = Path(yamnet_weights) if yamnet_weights else None
         self.NeuralNet = self._edge_device_ad_detector()
 
         # self.videoNN = self._video_neural_net_architecture(sequence_length, video_frame_shape)
@@ -43,15 +47,33 @@ class AdDetectorNN(Model):
     def _edge_device_ad_detector(self):
 
         video_input = tf.keras.Input(shape=self._VIDEO_INPUT_SHAPE, dtype=tf.float32, name="video_frame_sequence")
-        audio_input = tf.keras.Input(shape=self._AUDIO_INPUT_SHAPE, dtype=tf.float32, name="raw_audio")
+        # audio_input = tf.keras.Input(shape=self._AUDIO_INPUT_SHAPE, dtype=tf.float32, name="raw_audio")
+        audio_input = tf.keras.Input(shape=self._SPECTRAL_FEATURES_SHAPE, dtype=tf.float32, name="audio_spectral_features")
 
         mobilenet = TimeDistributedMobileNet(self._mobilenet_location, self._VIDEO_FRAME_SHAPE)(video_input)
         reshaped_video_features = layers.Reshape((self._SEQ_LEN, self._FRAMES_PER_STEP, 576), name="reshape_video_frames")(mobilenet)
         visual_context = tf.keras.layers.Lambda(lambda x: tf.reduce_mean(x, axis=2), name="intra_step_pooling")(reshaped_video_features)
 
         # yamnet = hub.KerasLayer(self._yamnet_location, trainable=False, name="yamnet_layer")
-        yamnet = YamnetEmbeddingExtractor(self._yamnet_location, name="yamnet_layer")
-        audio_embeddings = yamnet(audio_input)
+        # yamnet = YamnetEmbeddingExtractor(self._yamnet_location, name="yamnet_layer")
+        yamnet = YAMNetArchitecture(self._yamnet_location).Model
+        yamnet.trainable = False
+
+        # 1. Flatten (batch_size, SEQ_LEN, patch_frames, patch_bands) -> (batch_size * SEQ_LEN, patch_frames, patch_bands)
+        flat_audio_input = layers.Lambda(
+            lambda x: tf.reshape(x, [-1, self._params.patch_frames, self._params.patch_bands]),
+            name="flatten_audio_batch_seq"
+        )(audio_input)
+
+        # 2. Pass 3D tensor into native YAMNet graph
+        # Output shape: (batch_size * SEQ_LEN, 1024)
+        flat_audio_embeddings = yamnet(flat_audio_input)
+
+        # 3. Unflatten back to (batch_size, SEQ_LEN, 1024) using Lambda with dynamic reshaping
+        audio_embeddings = layers.Lambda(
+            lambda x: tf.reshape(x, [-1, self._SEQ_LEN, 1024]),
+            name="unflatten_audio_embeddings"
+        )(flat_audio_embeddings)
 
         # fused_sequence = layers.Concatenate(axis=-1, name="video_audio_fusion")([audio_embeddings, visual_context])
 
@@ -88,7 +110,7 @@ class AdDetectorNN(Model):
 
         # x = layers.GRU(units=128, return_sequences=False, name="trainable_gru")(fused_sequence)
 
-        x = layers.Dense(48, activation='relu')(x)
+        x = layers.Dense(48, activation='relu', name="post_transformer_dense")(x)
         predictions = tf.keras.layers.Dense(units=self._NUM_CLASSES, activation='softmax', dtype=tf.float32, name="output")(x)
  
         model = tf.keras.Model(inputs=[audio_input, video_input], outputs=predictions)
@@ -243,7 +265,10 @@ class TimeDistributedMobileNet(layers.Layer):
             include_preprocessing=True
         )
 
-        self.mobilenet.load_weights(mobilenet_location)
+        if mobilenet_location and mobilenet_location.exists(): 
+            self.mobilenet.load_weights(mobilenet_location)
+        else:
+            print("No external weight file was loaded for mobilenet layers.")
         self.mobilenet.trainable = False
 
     def call(self, video_inputs):
@@ -272,19 +297,31 @@ class YamnetEmbeddingExtractor(layers.Layer):
 
     def __init__(self, yamnet_location, name=None, **kwargs):
         
-        super(YamnetEmbeddingExtractor, self).__init__(name=name, dtype='float32', **kwargs)
+        super(YamnetEmbeddingExtractor, self).__init__(name=name, dtype='float32', trainable=True, **kwargs)
 
         with tempfile.TemporaryDirectory() as yamnet_extract_dir:
             with tarfile.open(yamnet_location, "r:gz") as tar:
                 tar.extractall(path=yamnet_extract_dir)
-            self.yamnet = hub.KerasLayer(yamnet_extract_dir, trainable=False, name=name)
+            self.yamnet = hub.KerasLayer(yamnet_extract_dir, trainable=True, name=name)
 
-    def call(self, inputs):
+        # self._tempdir_handle = tempfile.TemporaryDirectory()
+        # yamnet_extract_dir = self._tempdir_handle.name
+        # with tarfile.open(yamnet_location, "r:gz") as tar:
+        #     tar.extractall(path=yamnet_extract_dir)
+        # self.yamnet = layers.TFSMLayer(
+        #     yamnet_extract_dir, 
+        #     trainable=False,
+        #     call_endpoint='serving_default', 
+        #     name=name)
+
+    def call(self, inputs, training=None):
 
         def extract_single_waveform(waveform):
+
             waveform = tf.cast(waveform, tf.float32)
-            _, embeddings, _ = self.yamnet(waveform)
-            return embeddings
+            # _, embeddings, _ = self.yamnet(waveform)
+            outputs = self.yamnet(waveform)
+            return outputs["output_1"]
 
         return tf.map_fn(
             fn=extract_single_waveform,
@@ -295,12 +332,11 @@ class YamnetEmbeddingExtractor(layers.Layer):
     def compute_output_shape(self, input_shape):
 
         return (input_shape[0], None, 1024)
+    
+    def __del__(self):
+        if hasattr(self, '_tempdir_handle'):
+            self._tempdir_handle.cleanup()
 
-    def get_config(self):
-
-        config = super(YamnetEmbeddingExtractor, self).get_config()
-        config.update({"hub_url": self.hub_url})
-        return config
 
 @tf.keras.utils.register_keras_serializable(package="Custom")
 class LightweightTransformerEncoder(layers.Layer):

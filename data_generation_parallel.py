@@ -1,5 +1,6 @@
 import tensorflow as tf
 import numpy as np
+from yamnet_official import waveform_to_log_mel_spectrogram_patches, pad_waveform, Params
 
 import pdb
 
@@ -27,6 +28,8 @@ class ParallelFrameGenerator:
         self._sequence_length = sequence_length
         self._target_shape = target_shape
         self._num_classes = num_classes
+
+        Params.tflite_compatible = True
 
         self._VIDEO_FRAME_RATE = tf.cast(30 ,dtype=tf.float32)
         self._AUDIO_SAMPLE_RATE = tf.cast(16000, dtype=tf.float32)
@@ -101,6 +104,8 @@ class ParallelFrameGenerator:
         audio_segment = tf.gather(audio, indices, axis=0)
         audio_segment = tf.transpose(audio_segment)
         audio_segment = tf.reduce_mean(audio_segment, axis=0)
+        waveform_padded = pad_waveform(audio_segment, Params)
+        _, spectral_features = waveform_to_log_mel_spectrogram_patches(waveform_padded, Params)
         # processed_audio_segment = self._get_processed_audio(audio_segment, frame_step)
 
         label_array = tf.gather(self._ragged_labels_data, video_index)
@@ -108,7 +113,7 @@ class ParallelFrameGenerator:
 
         label = self._get_final_label(labels)
 
-        return (audio_segment, video_sequence), label
+        return (spectral_features, video_sequence), label
 
     # def _get_final_label(self, labels):
 
