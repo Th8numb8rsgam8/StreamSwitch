@@ -219,7 +219,7 @@ class AdDetectorNN(Model):
 
     #     return model
 
-    def call(self, inputs):
+    def call(self, inputs, training=None):
 
         # video_input, audio_input = inputs
         # video_output = self.videoNN(video_input)
@@ -227,7 +227,7 @@ class AdDetectorNN(Model):
         # merged = layers.Concatenate()([video_output, audio_output])
         # output = self.final_layer(merged)
 
-        output = self.NeuralNet(inputs)
+        output = self.NeuralNet(inputs, training=training)
 
         return output
     
@@ -271,7 +271,7 @@ class TimeDistributedMobileNet(layers.Layer):
             print("No external weight file was loaded for mobilenet layers.")
         self.mobilenet.trainable = False
 
-    def call(self, video_inputs):
+    def call(self, video_inputs, training=None):
 
         # Expected input shape: (Batch_Size, TimeSteps, 224, 224, 3)
         input_shape = tf.shape(video_inputs)
@@ -284,7 +284,7 @@ class TimeDistributedMobileNet(layers.Layer):
         flattened_frames = tf.cast(flattened_frames, tf.float32)
         
         # Process frames purely in safe float32 space
-        features = self.mobilenet(flattened_frames) # Shape: (Batch_Size * TimeSteps, 576)
+        features = self.mobilenet(flattened_frames, training=False) # Shape: (Batch_Size * TimeSteps, 576)
         
         # Re-inflate the Time axis for your sequential GRU layer
         # Restored shape: (Batch_Size, TimeSteps, 576)
@@ -360,7 +360,7 @@ class LightweightTransformerEncoder(layers.Layer):
         self.dropout1 = layers.Dropout(rate)
         self.dropout2 = layers.Dropout(rate)
 
-    def call(self, inputs, training=False):
+    def call(self, inputs, training=None):
 
         # 1. Multi-Head Self-Attention + Residual
         norm_inputs = self.layernorm1(inputs)
