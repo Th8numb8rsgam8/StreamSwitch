@@ -23,6 +23,13 @@ class AdDetectorNN(Model):
         **kwargs):
 
         super(AdDetectorNN, self).__init__(**kwargs)
+
+        # self._max_log_samples = 10
+        # self._train_misclassified_raw = []
+        # self._val_misclassified_raw = []
+        self.loss_tracker = tf.keras.metrics.Mean(name="loss")
+        self.acc_tracker = tf.keras.metrics.SparseCategoricalAccuracy(name="accuracy")
+
         # self.videoNN = self._video_neural_net_architecture(sequence_length, video_frame_shape)
         # self.audioNN = self._audio_neural_net_architecture(audio_frame_shape)
         # self.final_layer = layers.Dense(units=num_classes, activation='softmax', name='final_layer', dtype='float32')
@@ -218,6 +225,38 @@ class AdDetectorNN(Model):
     #     model = Model(inputs=audio_input, outputs=outputs, name="audio_architecture_nn")
 
     #     return model
+
+    @property
+    def metrics(self):
+
+        return [self.loss_tracker, self.acc_tracker]
+
+    def train_step(self, data):
+        x, y, _ = data
+
+        with tf.GradientTape() as tape:
+            y_pred = self(x, training=True)
+            loss = self.compute_loss(x=x, y=y, y_pred=y_pred)
+
+        trainable_vars = self.trainable_variables
+        gradients = tape.gradient(loss, trainable_vars)
+        self.optimizer.apply_gradients(zip(gradients, trainable_vars))
+
+        self.loss_tracker.update_state(loss)
+        self.acc_tracker.update_state(y, y_pred)
+
+        return {m.name: m.result() for m in self.metrics}
+
+    def test_step(self, data):
+        x, y, _ = data
+
+        y_pred = self(x, training=False)
+        loss = self.compute_loss(x=x, y=y, y_pred=y_pred)
+
+        self.loss_tracker.update_state(loss)
+        self.acc_tracker.update_state(y, y_pred)
+
+        return {m.name: m.result() for m in self.metrics}
 
     def call(self, inputs, training=None):
 

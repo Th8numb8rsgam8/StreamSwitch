@@ -14,6 +14,7 @@ class ParallelFrameGenerator:
         ragged_instant_transitions_data,
         video_frame_count_table, 
         audio_frame_count_table, 
+        video_detail_table,
         sequence_length, 
         video_frames_per_audio,
         target_shape=(224, 224),
@@ -25,6 +26,7 @@ class ParallelFrameGenerator:
         self._ragged_instant_transitions_data = ragged_instant_transitions_data
         self._video_frame_count_table = video_frame_count_table
         self._audio_frame_count_table = audio_frame_count_table
+        self._video_detail_table = video_detail_table
         self._sequence_length = sequence_length
         self._target_shape = target_shape
         self._num_classes = num_classes
@@ -73,6 +75,7 @@ class ParallelFrameGenerator:
         audio_binary = tf.io.read_file(audio_file)
         audio, audio_sample_rate = tf.audio.decode_wav(audio_binary)
 
+        video_detail = self._video_detail_table.lookup(video_path)
         total_video_frames = self._video_frame_count_table.lookup(video_path)
         total_audio_frames = self._audio_frame_count_table.lookup(video_path)
         extra_audio_frames = tf.math.floormod(total_audio_frames, total_video_frames)
@@ -113,7 +116,13 @@ class ParallelFrameGenerator:
 
         label = self._get_final_label(labels)
 
-        return (spectral_features, video_sequence), label
+        metadata = {
+            'video_path': tf.strings.split(video_path, sep="/")[-1],
+            'video_indices': sequence_indices,
+            'video_detail': video_detail
+        }
+
+        return (spectral_features, video_sequence), label, metadata
 
     # def _get_final_label(self, labels):
 

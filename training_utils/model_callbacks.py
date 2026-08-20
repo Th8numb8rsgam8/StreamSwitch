@@ -2,6 +2,7 @@ import io
 import os
 from pathlib import Path
 import numpy as np
+import pandas as pd
 import tensorflow as tf
 import seaborn as sns
 import matplotlib.pyplot as plt
@@ -11,8 +12,8 @@ import pdb
 
 def create_checkpoint_callback(checkpoint_file_name):
 
-    CHECKPOINT_DIR = Path(os.environ["SM_MODEL_DIR"]).parent.joinpath("checkpoints")
-    # CHECKPOINT_DIR = base_path.joinpath("checkpoints")
+    # CHECKPOINT_DIR = Path(os.environ["SM_MODEL_DIR"]).parent.joinpath("checkpoints")
+    CHECKPOINT_DIR = Path(__file__).parent.parent.joinpath("checkpoints")
     os.makedirs(CHECKPOINT_DIR, exist_ok=True)
 
     # Define the file pattern template
@@ -22,7 +23,7 @@ def create_checkpoint_callback(checkpoint_file_name):
     checkpoint_callback = tf.keras.callbacks.ModelCheckpoint(
         filepath=checkpoint_path, 
         verbose=1, 
-        save_weights_only=False,
+        save_weights_only=True,
         save_best_only=True,
         monitor='val_accuracy',
         mode='max',
@@ -37,12 +38,13 @@ class TensorboardConfusionMatrix:
 
         self._get_predictions_and_truth(model, val_ds)
 
-    def create_confusion_matrix(self):
+    def create_confusion_matrix(self, epoch, writer):
 
         cm = confusion_matrix(self._y_true, self._y_pred)
         cm_normalized = confusion_matrix(self._y_true, self._y_pred, normalize='true')
         class_names = ["Content", "Ad", "Transition"]
 
+        plt.clf()
         fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 5))
         sns.heatmap(
             cm,
@@ -76,52 +78,60 @@ class TensorboardConfusionMatrix:
         cm_image = self._plot_to_image(fig)
 
         # 5. Write it to the SageMaker TensorBoard directory
-        log_dir = Path(os.environ["SM_OUTPUT_DIR"]).joinpath("tensorboard")
-        # log_dir = "tensorboard"
-        os.makedirs(log_dir, exist_ok=True)
-        file_writer = tf.summary.create_file_writer(str(log_dir))
+        # log_dir = Path(os.environ["SM_OUTPUT_DIR"]).joinpath("tensorboard")
+        # log_dir = Path(__file__).parent.parent.joinpath("tensorboard")
+        # os.makedirs(log_dir, exist_ok=True)
+        # file_writer = tf.summary.create_file_writer(str(log_dir))
 
-        with file_writer.as_default():
-            tf.summary.image("Validation/Confusion_Matrix", cm_image, step=0)
+        with writer.as_default(step=epoch+1):
+            tf.summary.image("Validation/Confusion_Matrix", cm_image, step=epoch+1)
 
-        plt.close(fig)
+        # plt.close(fig)
 
-        print(f"Confusion matrix image successfully written to {log_dir}")
+        print(f"Confusion matrix image successfully written for epoch {epoch+1}")
+    
+    @property
+    def misclassifications(self):
+        return self._misclassifications
 
     def _get_predictions_and_truth(self, model, val_ds):
 
         print("Capturing static validation samples safely...")
 
-        val_features_batches = None
+        decode_bytes = np.vectorize(lambda x: x.decode('utf-8'))
+
         y_true_list = []
         y_pred_list = []
+        video_paths = []
+        video_segments = []
+        video_detail = []
 
         # Consume the dataset exactly ONCE
-        for features, labels in val_ds:
-
+        for features, labels, metadata in val_ds:
+            video_detail.extend(metadata["video_detail"].numpy())
+            video_paths.extend(metadata["video_path"].numpy())
+            video_segments.extend(metadata["video_indices"].numpy())
             y_true_list.extend(labels.numpy())
-
             y_prob = model.predict(features) 
-
             y_pred = np.argmax(y_prob, axis=1)
             y_pred_list.append(y_pred)
             
-            # # 2. Dynamically initialize the feature sub-lists on batch #0
-            # if val_features_batches is None:
-            #     num_feature_inputs = len(features) if isinstance(features, tuple) else 1
-            #     val_features_batches = [[] for _ in range(num_feature_inputs)]
-            
-            # # 3. Extract each tensor from the features tuple
-            # for idx in range(num_feature_inputs):
-            #     val_features_batches[idx].append(features[idx].numpy())
-
         # Combine the chunks into fixed NumPy arrays
-        # X_val_static = tuple(np.concatenate(batch_list, axis=0) for batch_list in val_features_batches)
+        vids = decode_bytes(video_paths)
         self._y_true = np.array(y_true_list)
-
-        # y_prob = model.predict(X_val_static)
-        # self._y_pred = np.argmax(y_prob, axis=1)
         self._y_pred = np.concatenate(y_pred_list)
+
+        df = pd.DataFrame(
+            {
+                "Video Detail": video_detail,
+                "Video Paths": vids,
+                "Video Segments": video_segments,
+                "True Label": self._y_true,
+                "Pred Label": self._y_pred
+            }
+        )
+
+        self._misclassifications = df[df["True Label"] != df["Pred Label"]].reset_index(drop=True)
 
     def _plot_to_image(self, figure):
 
@@ -133,3 +143,27 @@ class TensorboardConfusionMatrix:
         image = tf.image.decode_png(buf.getvalue(), channels=4)
         image = tf.expand_dims(image, 0)  # Add batch dimension
         return image
+
+class EpochMisclassificationLogger(tf.keras.callbacks.Callback):
+
+    def __init__(self, log_dir, val_dataset):
+        super().__init__()
+        self.writer = tf.summary.create_file_writer(log_dir)
+        self.log_dir = Path(log_dir)
+        self.val_dataset = val_dataset
+
+    def on_epoch_end(self, epoch, logs=None):
+
+        confusion_matrix_generator = TensorboardConfusionMatrix(self.model, self.val_dataset)
+        with self.writer.as_default():
+            confusion_matrix_generator.create_confusion_matrix(epoch, self.writer)
+            misclassifications = confusion_matrix_generator.misclassifications
+            tf.summary.text(
+                "misclassifications",
+                tf.constant(misclassifications.to_markdown(index=False)),
+                step=epoch+1
+            )
+            misclassifications.to_csv(
+                self.log_dir.joinpath(f"misclassifications_epoch_{epoch+1}.csv"), index=False
+            )
+            self.writer.flush()
