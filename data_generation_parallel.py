@@ -14,6 +14,7 @@ class ParallelFrameGenerator:
         ragged_instant_transitions_data,
         video_frame_count_table, 
         audio_frame_count_table, 
+        video_channel_table,
         video_detail_table,
         sequence_length, 
         video_frames_per_audio,
@@ -26,6 +27,7 @@ class ParallelFrameGenerator:
         self._ragged_instant_transitions_data = ragged_instant_transitions_data
         self._video_frame_count_table = video_frame_count_table
         self._audio_frame_count_table = audio_frame_count_table
+        self._video_channel_table = video_channel_table
         self._video_detail_table = video_detail_table
         self._sequence_length = sequence_length
         self._target_shape = target_shape
@@ -60,9 +62,9 @@ class ParallelFrameGenerator:
         self._AUDIO_SAMPLES_OVERFLOW = tf.cast(tf.cast(0.5, dtype=tf.float32) * self._VIDEO_FRAME_TIME * self._AUDIO_SAMPLE_RATE, dtype=tf.int32)
         self._VIDEO_FRAME_HOP = tf.cast(tf.math.floor((self._YAMNET_FRAME_TIME * self._VIDEO_FRAME_RATE) / tf.cast(self._VIDEO_FRAMES_PER_AUDIO, dtype=tf.float32)), dtype=tf.int32)
 
-        self._TRANSITION_SHIFT = tf.constant([0.1, 0.95], dtype=tf.float32)
+        self._TRANSITION_SHIFT = tf.constant([0.05, 1], dtype=tf.float32)
         self._MAX_AGE_IN_SEQ = tf.constant(0.2, dtype=tf.float32)
-        self._CLASS_PROBABILITIES = tf.math.log([[0.33, 0.33, 0.34]])
+        self._CLASS_PROBABILITIES = tf.math.log([[0.35, 0.35, 0.30]])
 
     def get_frame(self, video_path):
 
@@ -75,6 +77,7 @@ class ParallelFrameGenerator:
         audio_binary = tf.io.read_file(audio_file)
         audio, audio_sample_rate = tf.audio.decode_wav(audio_binary)
 
+        video_channel = self._video_channel_table.lookup(video_path)
         video_detail = self._video_detail_table.lookup(video_path)
         total_video_frames = self._video_frame_count_table.lookup(video_path)
         total_audio_frames = self._audio_frame_count_table.lookup(video_path)
@@ -119,6 +122,7 @@ class ParallelFrameGenerator:
         metadata = {
             'video_path': tf.strings.split(video_path, sep="/")[-1],
             'video_indices': sequence_indices,
+            'video_channel': video_channel,
             'video_detail': video_detail
         }
 
@@ -155,16 +159,16 @@ class ParallelFrameGenerator:
     def _get_final_label(self, labels):
 
         # Check for black frames (class 2)
-        has_black_frame = tf.reduce_any(tf.equal(labels, 2))
+        # has_black_frame = tf.reduce_any(tf.equal(labels, 2))
 
         # Check for instant transition (contains both 0 and 1)
-        has_class_0 = tf.reduce_any(tf.equal(labels, 0))
-        has_class_1 = tf.reduce_any(tf.equal(labels, 1))
-        has_instant_transition = tf.logical_and(has_class_0, has_class_1)
+        # has_class_0 = tf.reduce_any(tf.equal(labels, 0))
+        # has_class_1 = tf.reduce_any(tf.equal(labels, 1))
+        # has_instant_transition = tf.logical_and(has_class_0, has_class_1)
 
         # If any transition indicator is present in the sequence
-        if tf.logical_or(has_black_frame, has_instant_transition):
-          return tf.constant(2, dtype=tf.int32)
+        # if tf.logical_or(has_black_frame, has_instant_transition):
+        #   return tf.constant(2, dtype=tf.int32)
 
         # Otherwise return the majority/final frame label
         return labels[-1]

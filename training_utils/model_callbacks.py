@@ -105,9 +105,11 @@ class TensorboardConfusionMatrix:
         video_paths = []
         video_segments = []
         video_detail = []
+        video_channel = []
 
         # Consume the dataset exactly ONCE
         for features, labels, metadata in val_ds:
+            video_channel.extend(metadata["video_channel"].numpy())
             video_detail.extend(metadata["video_detail"].numpy())
             video_paths.extend(metadata["video_path"].numpy())
             video_segments.extend(metadata["video_indices"].numpy())
@@ -118,12 +120,15 @@ class TensorboardConfusionMatrix:
             
         # Combine the chunks into fixed NumPy arrays
         vids = decode_bytes(video_paths)
+        vid_detail = decode_bytes(video_detail)
+        channels = decode_bytes(video_channel)
         self._y_true = np.array(y_true_list)
         self._y_pred = np.concatenate(y_pred_list)
 
         df = pd.DataFrame(
             {
-                "Video Detail": video_detail,
+                "Video Channel": channels,
+                "Video Detail": vid_detail,
                 "Video Paths": vids,
                 "Video Segments": video_segments,
                 "True Label": self._y_true,
