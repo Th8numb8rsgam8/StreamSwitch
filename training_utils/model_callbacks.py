@@ -113,11 +113,11 @@ class TensorboardConfusionMatrix:
             video_detail.extend(metadata["video_detail"].numpy())
             video_paths.extend(metadata["video_path"].numpy())
             video_segments.extend(metadata["video_indices"].numpy())
-            y_true_list.extend(labels.numpy())
+            y_true_list.extend(np.argmax(labels.numpy(), axis=1))
             y_prob = model.predict(features) 
             y_pred = np.argmax(y_prob, axis=1)
             y_pred_list.append(y_pred)
-            
+
         # Combine the chunks into fixed NumPy arrays
         vids = decode_bytes(video_paths)
         vid_detail = decode_bytes(video_detail)
@@ -151,24 +151,26 @@ class TensorboardConfusionMatrix:
 
 class EpochMisclassificationLogger(tf.keras.callbacks.Callback):
 
-    def __init__(self, log_dir, val_dataset):
+    def __init__(self, log_dir, val_dataset, write_on_epoch):
         super().__init__()
         self.writer = tf.summary.create_file_writer(log_dir)
         self.log_dir = Path(log_dir)
         self.val_dataset = val_dataset
+        self.write_on_epoch = write_on_epoch
 
     def on_epoch_end(self, epoch, logs=None):
 
-        confusion_matrix_generator = TensorboardConfusionMatrix(self.model, self.val_dataset)
-        with self.writer.as_default():
-            confusion_matrix_generator.create_confusion_matrix(epoch, self.writer)
-            misclassifications = confusion_matrix_generator.misclassifications
-            tf.summary.text(
-                "misclassifications",
-                tf.constant(misclassifications.to_markdown(index=False)),
-                step=epoch+1
-            )
-            misclassifications.to_csv(
-                self.log_dir.joinpath(f"misclassifications_epoch_{epoch+1}.csv"), index=False
-            )
-            self.writer.flush()
+        if (epoch+1) in self.write_on_epoch:
+            confusion_matrix_generator = TensorboardConfusionMatrix(self.model, self.val_dataset)
+            with self.writer.as_default():
+                confusion_matrix_generator.create_confusion_matrix(epoch, self.writer)
+                misclassifications = confusion_matrix_generator.misclassifications
+                tf.summary.text(
+                    "misclassifications",
+                    tf.constant(misclassifications.to_markdown(index=False)),
+                    step=epoch+1
+                )
+                misclassifications.to_csv(
+                    self.log_dir.joinpath(f"misclassifications_epoch_{epoch+1}.csv"), index=False
+                )
+                self.writer.flush()

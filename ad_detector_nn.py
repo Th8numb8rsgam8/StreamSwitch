@@ -28,7 +28,9 @@ class AdDetectorNN(Model):
         # self._train_misclassified_raw = []
         # self._val_misclassified_raw = []
         self.loss_tracker = tf.keras.metrics.Mean(name="loss")
-        self.acc_tracker = tf.keras.metrics.SparseCategoricalAccuracy(name="accuracy")
+        # self.acc_tracker = tf.keras.metrics.SparseCategoricalAccuracy(name="accuracy")
+        self.acc_tracker = tf.keras.metrics.CategoricalAccuracy(name='accuracy')
+        self.kl_tracker = tf.keras.metrics.KLDivergence(name='kl_divergence')
 
         # self.videoNN = self._video_neural_net_architecture(sequence_length, video_frame_shape)
         # self.audioNN = self._audio_neural_net_architecture(audio_frame_shape)
@@ -59,7 +61,13 @@ class AdDetectorNN(Model):
 
         mobilenet = TimeDistributedMobileNet(self._mobilenet_location, self._VIDEO_FRAME_SHAPE)(video_input)
         reshaped_video_features = layers.Reshape((self._SEQ_LEN, self._FRAMES_PER_STEP, 576), name="reshape_video_frames")(mobilenet)
-        visual_context = tf.keras.layers.Lambda(lambda x: tf.reduce_mean(x, axis=2), name="intra_step_pooling")(reshaped_video_features)
+
+        # shapes (batch_size, SEQUENCE_LENGTH, 576)
+        mean_pool = tf.keras.layers.Lambda(lambda x: tf.reduce_mean(x, axis=2), name="intra_step_pooling_mean")(reshaped_video_features)
+        max_pool = tf.keras.layers.Lambda(lambda x: tf.reduce_max(x, axis=2), name="intra_step_pooling_max")(reshaped_video_features)
+
+        # Combined shape: (batch_size, SEQUENCE_LENGTH, 1152)
+        visual_context = layers.Concatenate(axis=-1, name="intra_step_combined_pooling")([mean_pool, max_pool])
 
         # yamnet = hub.KerasLayer(self._yamnet_location, trainable=False, name="yamnet_layer")
         # yamnet = YamnetEmbeddingExtractor(self._yamnet_location, name="yamnet_layer")
@@ -229,7 +237,7 @@ class AdDetectorNN(Model):
     @property
     def metrics(self):
 
-        return [self.loss_tracker, self.acc_tracker]
+        return [self.loss_tracker, self.acc_tracker, self.kl_tracker]
 
     def train_step(self, data):
         x, y, _ = data
@@ -244,6 +252,7 @@ class AdDetectorNN(Model):
 
         self.loss_tracker.update_state(loss)
         self.acc_tracker.update_state(y, y_pred)
+        self.kl_tracker.update_state(y, y_pred)
 
         return {m.name: m.result() for m in self.metrics}
 
@@ -255,6 +264,7 @@ class AdDetectorNN(Model):
 
         self.loss_tracker.update_state(loss)
         self.acc_tracker.update_state(y, y_pred)
+        self.kl_tracker.update_state(y, y_pred)
 
         return {m.name: m.result() for m in self.metrics}
 

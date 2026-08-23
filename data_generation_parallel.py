@@ -158,6 +158,28 @@ class ParallelFrameGenerator:
 
     def _get_final_label(self, labels):
 
+        # Ensure integer labels shape [sequence_length]
+        labels = tf.cast(labels, tf.int32)
+        num_frames = tf.shape(labels)[0]
+        
+        # 1. Generate linear weights favoring the rightmost frames
+        # Example for 5 frames: [1.0, 2.0, 3.0, 4.0, 5.0]
+        weights = tf.range(1, num_frames + 1, dtype=tf.float32)
+        
+        # 2. One-hot encode the frame labels to shape [num_frames, num_classes]
+        one_hot_labels = tf.one_hot(labels, depth=self._num_classes, dtype=tf.float32)
+        
+        # 3. Multiply each frame's one-hot vector by its recency weight
+        weighted_one_hot = one_hot_labels * tf.expand_dims(weights, axis=-1)
+        
+        # 4. Sum weighted occurrences across the sequence length
+        weighted_counts = tf.reduce_sum(weighted_one_hot, axis=0)
+        
+        # 5. Normalize by total weight sum to yield a soft probability vector summing to 1.0
+        soft_label = weighted_counts / tf.reduce_sum(weighted_counts)
+        
+        return soft_label
+
         # Check for black frames (class 2)
         # has_black_frame = tf.reduce_any(tf.equal(labels, 2))
 
@@ -171,7 +193,7 @@ class ParallelFrameGenerator:
         #   return tf.constant(2, dtype=tf.int32)
 
         # Otherwise return the majority/final frame label
-        return labels[-1]
+        # return labels[-1]
 
     def _get_start_index(self, video_index, min_video_idx, max_video_idx):
 
