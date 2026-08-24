@@ -117,13 +117,14 @@ class ParallelFrameGenerator:
         label_array = tf.gather(self._ragged_labels_data, video_index)
         labels = tf.gather(label_array, sequence_indices, axis=0)
 
-        label = self._get_final_label(labels)
+        label, is_transition_sequence = self._get_final_label(labels)
 
         metadata = {
             'video_path': tf.strings.split(video_path, sep="/")[-1],
             'video_indices': sequence_indices,
             'video_channel': video_channel,
-            'video_detail': video_detail
+            'video_detail': video_detail,
+            'is_transition': is_transition_sequence
         }
 
         return (spectral_features, video_sequence), label, metadata
@@ -177,23 +178,22 @@ class ParallelFrameGenerator:
         
         # 5. Normalize by total weight sum to yield a soft probability vector summing to 1.0
         soft_label = weighted_counts / tf.reduce_sum(weighted_counts)
-        
-        return soft_label
 
+        is_transition_sequence = 0
         # Check for black frames (class 2)
-        # has_black_frame = tf.reduce_any(tf.equal(labels, 2))
+        has_black_frame = tf.reduce_any(tf.equal(labels, 2))
 
         # Check for instant transition (contains both 0 and 1)
-        # has_class_0 = tf.reduce_any(tf.equal(labels, 0))
-        # has_class_1 = tf.reduce_any(tf.equal(labels, 1))
-        # has_instant_transition = tf.logical_and(has_class_0, has_class_1)
+        has_class_0 = tf.reduce_any(tf.equal(labels, 0))
+        has_class_1 = tf.reduce_any(tf.equal(labels, 1))
+        has_instant_transition = tf.logical_and(has_class_0, has_class_1)
 
         # If any transition indicator is present in the sequence
-        # if tf.logical_or(has_black_frame, has_instant_transition):
-        #   return tf.constant(2, dtype=tf.int32)
+        if tf.logical_or(has_black_frame, has_instant_transition):
+            is_transition_sequence = 1
+        
+        return (soft_label, is_transition_sequence)
 
-        # Otherwise return the majority/final frame label
-        # return labels[-1]
 
     def _get_start_index(self, video_index, min_video_idx, max_video_idx):
 

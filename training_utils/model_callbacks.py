@@ -106,12 +106,14 @@ class TensorboardConfusionMatrix:
         video_segments = []
         video_detail = []
         video_channel = []
+        is_transition = []
 
         # Consume the dataset exactly ONCE
         for features, labels, metadata in val_ds:
             video_channel.extend(metadata["video_channel"].numpy())
             video_detail.extend(metadata["video_detail"].numpy())
             video_paths.extend(metadata["video_path"].numpy())
+            is_transition.extend(metadata["is_transition"].numpy())
             video_segments.extend(metadata["video_indices"].numpy())
             y_true_list.extend(np.argmax(labels.numpy(), axis=1))
             y_prob = model.predict(features) 
@@ -132,7 +134,8 @@ class TensorboardConfusionMatrix:
                 "Video Paths": vids,
                 "Video Segments": video_segments,
                 "True Label": self._y_true,
-                "Pred Label": self._y_pred
+                "Pred Label": self._y_pred,
+                "Is Transition": is_transition
             }
         )
 
