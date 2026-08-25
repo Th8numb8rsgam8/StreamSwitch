@@ -28,9 +28,9 @@ class AdDetectorNN(Model):
         # self._train_misclassified_raw = []
         # self._val_misclassified_raw = []
         self.loss_tracker = tf.keras.metrics.Mean(name="loss")
-        # self.acc_tracker = tf.keras.metrics.SparseCategoricalAccuracy(name="accuracy")
-        self.acc_tracker = tf.keras.metrics.CategoricalAccuracy(name='accuracy')
-        self.kl_tracker = tf.keras.metrics.KLDivergence(name='kl_divergence')
+        self.acc_tracker = tf.keras.metrics.SparseCategoricalAccuracy(name="accuracy")
+        # self.acc_tracker = tf.keras.metrics.CategoricalAccuracy(name='accuracy')
+        # self.kl_tracker = tf.keras.metrics.KLDivergence(name='kl_divergence')
 
         # self.videoNN = self._video_neural_net_architecture(sequence_length, video_frame_shape)
         # self.audioNN = self._audio_neural_net_architecture(audio_frame_shape)
@@ -237,7 +237,7 @@ class AdDetectorNN(Model):
     @property
     def metrics(self):
 
-        return [self.loss_tracker, self.acc_tracker, self.kl_tracker]
+        return [self.loss_tracker, self.acc_tracker]
 
     def train_step(self, data):
         x, y, _ = data
@@ -252,7 +252,7 @@ class AdDetectorNN(Model):
 
         self.loss_tracker.update_state(loss)
         self.acc_tracker.update_state(y, y_pred)
-        self.kl_tracker.update_state(y, y_pred)
+        # self.kl_tracker.update_state(y, y_pred)
 
         return {m.name: m.result() for m in self.metrics}
 
@@ -264,7 +264,7 @@ class AdDetectorNN(Model):
 
         self.loss_tracker.update_state(loss)
         self.acc_tracker.update_state(y, y_pred)
-        self.kl_tracker.update_state(y, y_pred)
+        # self.kl_tracker.update_state(y, y_pred)
 
         return {m.name: m.result() for m in self.metrics}
 
@@ -395,11 +395,14 @@ class LightweightTransformerEncoder(layers.Layer):
         super().__init__(**kwargs)
 
         # key_dim is set relative to your embedding space dimensions
-        self.mha = layers.MultiHeadAttention(num_heads=num_heads, key_dim=embedding_dim // num_heads)
+        self.mha = layers.MultiHeadAttention(
+            num_heads=num_heads, 
+            key_dim=embedding_dim // num_heads,
+            dropout=rate)
         
         # Low-overhead Pointwise Feed-Forward Network
         self.ffn = tf.keras.Sequential([
-            layers.Dense(ff_dim, activation="relu"),
+            layers.Dense(ff_dim, activation="gelu"),
             layers.Dense(embedding_dim)
         ])
         
@@ -411,9 +414,22 @@ class LightweightTransformerEncoder(layers.Layer):
 
     def call(self, inputs, training=None):
 
+        seq_len = tf.shape(inputs)[1]
+        
+        # Build causal mask matrix
+        causal_mask = tf.linalg.band_part(
+            tf.ones((seq_len, seq_len), dtype=tf.bool), -1, 0
+        )
+
         # 1. Multi-Head Self-Attention + Residual
         norm_inputs = self.layernorm1(inputs)
-        attn_output = self.mha(norm_inputs, norm_inputs, training=training)
+        attn_output = self.mha(
+            query=norm_inputs, 
+            value=norm_inputs,
+            key=norm_inputs,
+            attention_mask=causal_mask,
+            training=training
+        )
         x = inputs + self.dropout1(attn_output, training=training)
         # attn_output = self.mha(inputs, inputs, training=training)
         # attn_output = self.dropout1(attn_output, training=training)
