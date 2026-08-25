@@ -121,7 +121,8 @@ class AdDetectorNN(Model):
         
         # 7. Aggregate temporal dimensions & Classify
         # Instead of return_sequences=False, we pool across the time dimension
-        x = layers.GlobalAveragePooling1D(name="temporal_pooling")(x)
+        # x = layers.GlobalAveragePooling1D(name="temporal_pooling")(x)
+        x = layers.Lambda(lambda t: t[:, -1, :], name="causal_last_token_extraction")(x)
 
         # x = layers.GRU(units=128, return_sequences=False, name="trainable_gru")(fused_sequence)
 
