@@ -32,6 +32,29 @@ def create_checkpoint_callback(checkpoint_file_name):
 
     return checkpoint_callback
 
+def create_lr_reduction_callback():
+
+    return tf.keras.callbacks.ReduceLROnPlateau(
+        monitor='val_accuracy',      # Monitor validation accuracy
+        factor=0.8,                  # Reduce LR by 50% when triggered
+        patience=2,                  # Wait 2 epochs without improvement before decaying
+        verbose=1,                   # Log LR reduction in stdout
+        mode='max',                  # We want to maximize val_accuracy
+        min_delta=0.003,             # Minimum threshold change to qualify as an improvement
+        min_lr=1e-5                  # Lower bound limit for learning rate
+    )
+
+def create_early_stopping_callback():
+
+    return tf.keras.callbacks.EarlyStopping(
+        monitor='val_accuracy',
+        patience=5,
+        mode='max',
+        restore_best_weights=True,   # Restores model to highest val_accuracy epoch
+        verbose=1
+    )
+
+
 class TensorboardConfusionMatrix:
 
     def __init__(self, model, val_ds):
@@ -102,11 +125,13 @@ class TensorboardConfusionMatrix:
 
         y_true_list = []
         y_pred_list = []
+        y_pred_probabilities = []
         video_paths = []
         video_segments = []
         video_detail = []
         video_channel = []
         is_transition = []
+        video_audio_lag = []
 
         # Consume the dataset exactly ONCE
         for features, labels, metadata in val_ds:
@@ -115,9 +140,11 @@ class TensorboardConfusionMatrix:
             video_paths.extend(metadata["video_path"].numpy())
             is_transition.extend(metadata["is_transition"].numpy())
             video_segments.extend(metadata["video_indices"].numpy())
+            video_audio_lag.extend(metadata["video_audio_lag"].numpy())
             # y_true_list.extend(np.argmax(labels.numpy(), axis=1))
             y_true_list.extend(labels.numpy())
             y_prob = model.predict(features) 
+            y_pred_probabilities.append(y_prob)
             y_pred = np.argmax(y_prob, axis=1)
             y_pred_list.append(y_pred)
 
@@ -136,11 +163,14 @@ class TensorboardConfusionMatrix:
                 "Video Segments": video_segments,
                 "True Label": self._y_true,
                 "Pred Label": self._y_pred,
-                "Is Transition": is_transition
+                "Pred Prob": np.concatenate(y_pred_probabilities).tolist(),
+                "Is Transition": is_transition,
+                "Video Audio Lag": video_audio_lag
             }
         )
 
-        self._misclassifications = df[df["True Label"] != df["Pred Label"]].reset_index(drop=True)
+        # self._misclassifications = df[df["True Label"] != df["Pred Label"]].reset_index(drop=True)
+        self._misclassifications = df.reset_index(drop=True)
 
     def _plot_to_image(self, figure):
 
@@ -169,11 +199,11 @@ class EpochMisclassificationLogger(tf.keras.callbacks.Callback):
             with self.writer.as_default():
                 confusion_matrix_generator.create_confusion_matrix(epoch, self.writer)
                 misclassifications = confusion_matrix_generator.misclassifications
-                tf.summary.text(
-                    "misclassifications",
-                    tf.constant(misclassifications.to_markdown(index=False)),
-                    step=epoch+1
-                )
+                # tf.summary.text(
+                #     "misclassifications",
+                #     tf.constant(misclassifications.to_markdown(index=False)),
+                #     step=epoch+1
+                # )
                 misclassifications.to_csv(
                     self.log_dir.joinpath(f"misclassifications_epoch_{epoch+1}.csv"), index=False
                 )

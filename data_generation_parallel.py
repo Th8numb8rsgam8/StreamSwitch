@@ -58,9 +58,10 @@ class ParallelFrameGenerator:
         self._YAMNET_SEQUENCE_SAMPLES = tf.cast(self._AUDIO_SAMPLE_RATE * self._YAMNET_SEQUENCE_TIME, dtype=tf.int32)
 
         self._VIDEO_FRAMES_PER_AUDIO = tf.cast(video_frames_per_audio, dtype=tf.int32)
+        self._VIDEO_YAMNET_SEQUENCE = tf.cast((sequence_length - 1) * video_frames_per_audio / 2  + video_frames_per_audio, dtype=tf.float32)
         self._VIDEO_FRAME_TIME = tf.cast(self._YAMNET_FRAME_TIME / tf.cast(self._VIDEO_FRAMES_PER_AUDIO, dtype=tf.float32), dtype=tf.float32)
         self._AUDIO_SAMPLES_OVERFLOW = tf.cast(tf.cast(0.5, dtype=tf.float32) * self._VIDEO_FRAME_TIME * self._AUDIO_SAMPLE_RATE, dtype=tf.int32)
-        self._VIDEO_FRAME_HOP = tf.cast(tf.math.floor((self._YAMNET_FRAME_TIME * self._VIDEO_FRAME_RATE) / tf.cast(self._VIDEO_FRAMES_PER_AUDIO, dtype=tf.float32)), dtype=tf.int32)
+        self._VIDEO_FRAME_HOP = tf.cast((self._YAMNET_FRAME_TIME * self._VIDEO_FRAME_RATE) / tf.cast(self._VIDEO_FRAMES_PER_AUDIO, dtype=tf.float32), dtype=tf.float32)
 
         self._TRANSITION_SHIFT = tf.constant([0.05, 1], dtype=tf.float32)
         self._MAX_AGE_IN_SEQ = tf.constant(0.2, dtype=tf.float32)
@@ -90,12 +91,15 @@ class ParallelFrameGenerator:
         audio_per_video = tf.cast(audio_per_video, dtype=tf.int32)
         # audio_frames_per_sequence = tf.cast(audio_per_video * self._sequence_length, dtype=tf.int32)
         # max_video_idx = total_video_frames - self._sequence_length
-        min_video_idx = tf.cast(tf.math.ceil(self._AUDIO_SAMPLES_OVERFLOW / audio_per_video) + 1, dtype=tf.int32)
-        max_video_idx = total_video_frames - self._sequence_length * self._VIDEO_FRAMES_PER_AUDIO * self._VIDEO_FRAME_HOP
+        min_video_idx = tf.cast(tf.math.round(self._AUDIO_SAMPLES_OVERFLOW / audio_per_video) + 1, dtype=tf.int32)
+        # max_video_idx = total_video_frames - self._sequence_length * self._VIDEO_FRAMES_PER_AUDIO * self._VIDEO_FRAME_HOP
+        max_video_idx = tf.cast(tf.math.round(tf.cast(total_video_frames, tf.float32) - self._VIDEO_YAMNET_SEQUENCE * self._VIDEO_FRAME_HOP), tf.int32)
 
         start_video_idx = self._get_start_index(video_index, min_video_idx, max_video_idx)
-        end_video_idx = start_video_idx + self._sequence_length * self._VIDEO_FRAMES_PER_AUDIO * self._VIDEO_FRAME_HOP
-        sequence_indices = tf.range(start_video_idx, end_video_idx, self._VIDEO_FRAME_HOP)
+        end_video_idx = tf.cast(start_video_idx, tf.float32) + self._VIDEO_YAMNET_SEQUENCE * self._VIDEO_FRAME_HOP
+        sequence_indices = tf.linspace(tf.cast(start_video_idx, tf.float32), end_video_idx, tf.cast(self._VIDEO_YAMNET_SEQUENCE, tf.int32))
+        # sequence_indices = tf.range(start_video_idx, end_video_idx, self._VIDEO_FRAME_HOP, dtype=tf.float32)
+        sequence_indices = tf.cast(tf.math.round(sequence_indices), tf.int32)
 
         # 1. Generate image file paths using tf.map_fn
         image_paths = tf.map_fn(
@@ -134,13 +138,15 @@ class ParallelFrameGenerator:
         labels = tf.gather(label_array, sequence_indices, axis=0)
 
         label, is_transition_sequence = self._get_final_label(labels)
+        video_audio_lag = tf.divide((sequence_indices[-1] * audio_per_video + self._AUDIO_SAMPLES_OVERFLOW - end_audio_idx), tf.cast(self._AUDIO_SAMPLE_RATE, tf.int32))
 
         metadata = {
             'video_path': tf.strings.split(video_path, sep="/")[-1],
             'video_indices': sequence_indices,
             'video_channel': video_channel,
             'video_detail': video_detail,
-            'is_transition': is_transition_sequence
+            'is_transition': is_transition_sequence,
+            'video_audio_lag': video_audio_lag
         }
 
         return (spectral_features, video_sequence), label, metadata
@@ -234,7 +240,7 @@ class ParallelFrameGenerator:
                     transition_frame = tf.gather(transitions, random_transition_idx)
 
                 shift_scale = tf.random.uniform(shape=[], minval=self._TRANSITION_SHIFT[0], maxval=self._TRANSITION_SHIFT[1], dtype=tf.float32)
-                shift_from_transition = tf.cast(tf.math.floor(shift_scale * tf.cast(self._sequence_length * self._VIDEO_FRAMES_PER_AUDIO * self._VIDEO_FRAME_HOP, dtype=tf.float32)), dtype=tf.int32)
+                shift_from_transition = tf.cast(tf.math.floor(shift_scale * tf.cast(self._VIDEO_YAMNET_SEQUENCE, dtype=tf.float32)), dtype=tf.int32)
                 greater_than_min = tf.greater_equal(transition_frame - shift_from_transition, min_video_idx)
                 less_than_max = tf.less_equal(transition_frame - shift_from_transition, max_video_idx)
                 if tf.logical_and(greater_than_min, less_than_max):

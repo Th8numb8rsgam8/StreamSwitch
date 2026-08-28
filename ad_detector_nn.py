@@ -39,9 +39,10 @@ class AdDetectorNN(Model):
 
         self._SEQ_LEN = sequence_length
         self._FRAMES_PER_STEP = video_frames_per_audio
+        self._VIDEO_YAMNET_SEQUENCE = int((sequence_length - 1) * video_frames_per_audio / 2  + video_frames_per_audio)
         self._VIDEO_FRAME_SHAPE = video_frame_shape
         self._NUM_CLASSES = num_classes
-        self._VIDEO_INPUT_SHAPE = (self._SEQ_LEN * self._FRAMES_PER_STEP, *self._VIDEO_FRAME_SHAPE)
+        self._VIDEO_INPUT_SHAPE = (self._VIDEO_YAMNET_SEQUENCE, *self._VIDEO_FRAME_SHAPE)
         # self._AUDIO_INPUT_SHAPE = (7680 * (self._SEQ_LEN + 1),)
         self._SPECTRAL_FEATURES_SHAPE = (self._SEQ_LEN, self._params.patch_frames, self._params.patch_bands)
 
@@ -63,7 +64,8 @@ class AdDetectorNN(Model):
             mobilenet_location=self._mobilenet_location, 
             video_frame_shape=self._VIDEO_FRAME_SHAPE,
             sequence_length=self._SEQ_LEN,
-            frames_per_step=self._FRAMES_PER_STEP)(video_input)
+            frames_per_step=self._FRAMES_PER_STEP,
+            hop_frames=self._FRAMES_PER_STEP / 2)(video_input)
 
         # shapes (batch_size, SEQUENCE_LENGTH, 576)
         mean_pool = tf.keras.layers.Lambda(lambda x: tf.reduce_mean(x, axis=2), name="intra_step_pooling_mean")(mobilenet)
@@ -308,7 +310,7 @@ class AdDetectorNN(Model):
 @tf.keras.utils.register_keras_serializable(package="Custom")
 class TimeDistributedMobileNet(layers.Layer):
     
-    def __init__(self, mobilenet_location, video_frame_shape, sequence_length, frames_per_step, **kwargs):
+    def __init__(self, mobilenet_location, video_frame_shape, sequence_length, frames_per_step, hop_frames, **kwargs):
 
         # Passing dtype='float32' blocks the mixed_float16 policy from infecting MobileNet
         super(TimeDistributedMobileNet, self).__init__(dtype='float32', **kwargs)
@@ -317,7 +319,15 @@ class TimeDistributedMobileNet(layers.Layer):
         self.sequence_length = sequence_length
         self.frames_per_step = frames_per_step
         self.total_frames = sequence_length * frames_per_step
-        
+
+        # Build 2D index matrix for gathering overlapping steps
+        # Outer loop: sequence_length (10 steps)
+        # Inner loop: frames_per_step (6 frames per step)
+        # Resulting shape: (10, 6) containing indices [[0..5], [3..8], ..., [27..32]]
+        step_starts = tf.cast(tf.range(0, sequence_length * hop_frames, hop_frames), tf.int32) # [0, 3, 6, ..., 27]
+        offsets = tf.cast(tf.range(0, frames_per_step), tf.int32)# [0, 1, 2, 3, 4, 5]
+        self.gather_indices = tf.cast(step_starts[:, None] + offsets[None, :], tf.int32)       # Shape: (10, 6)
+
         self.mobilenet = applications.MobileNetV3Small(
             input_shape=self.video_frame_shape, 
             include_top=False, 
@@ -360,12 +370,14 @@ class TimeDistributedMobileNet(layers.Layer):
         
         # 2. Extract 576-dim feature vectors per frame
         features = self.mobilenet(flattened_frames, training=False) # Shape: (Batch_Size * total_frames, 576)
+
+        # 3. Unflatten back to unique per-video frame representations
+        # Shape: (Batch_Size, 33, 576)
+        unique_frame_features = tf.reshape(features, [batch_size, -1, 576])
         
-        # 3. Structure features directly into 4D tensor: (Batch_Size, sequence_length, frames_per_step, 576)
-        structured_video_features = tf.reshape(
-            features, 
-            [batch_size, self.sequence_length, self.frames_per_step, 576]
-        )
+        # 4. Gather overlapping steps along axis=1
+        # Shape: (Batch_Size, 10, 6, 576)
+        structured_video_features = tf.gather(unique_frame_features, self.gather_indices, axis=1)
 
         return structured_video_features
 
