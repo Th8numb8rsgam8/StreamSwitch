@@ -59,12 +59,15 @@ class AdDetectorNN(Model):
         # audio_input = tf.keras.Input(shape=self._AUDIO_INPUT_SHAPE, dtype=tf.float32, name="raw_audio")
         audio_input = tf.keras.Input(shape=self._SPECTRAL_FEATURES_SHAPE, dtype=tf.float32, name="audio_spectral_features")
 
-        mobilenet = TimeDistributedMobileNet(self._mobilenet_location, self._VIDEO_FRAME_SHAPE)(video_input)
-        reshaped_video_features = layers.Reshape((self._SEQ_LEN, self._FRAMES_PER_STEP, 576), name="reshape_video_frames")(mobilenet)
+        mobilenet = TimeDistributedMobileNet(
+            mobilenet_location=self._mobilenet_location, 
+            video_frame_shape=self._VIDEO_FRAME_SHAPE,
+            sequence_length=self._SEQ_LEN,
+            frames_per_step=self._FRAMES_PER_STEP)(video_input)
 
         # shapes (batch_size, SEQUENCE_LENGTH, 576)
-        mean_pool = tf.keras.layers.Lambda(lambda x: tf.reduce_mean(x, axis=2), name="intra_step_pooling_mean")(reshaped_video_features)
-        max_pool = tf.keras.layers.Lambda(lambda x: tf.reduce_max(x, axis=2), name="intra_step_pooling_max")(reshaped_video_features)
+        mean_pool = tf.keras.layers.Lambda(lambda x: tf.reduce_mean(x, axis=2), name="intra_step_pooling_mean")(mobilenet)
+        max_pool = tf.keras.layers.Lambda(lambda x: tf.reduce_max(x, axis=2), name="intra_step_pooling_max")(mobilenet)
 
         # Combined shape: (batch_size, SEQUENCE_LENGTH, 1152)
         visual_context = layers.Concatenate(axis=-1, name="intra_step_combined_pooling")([mean_pool, max_pool])
@@ -94,26 +97,31 @@ class AdDetectorNN(Model):
 
         # 4. Project into a uniform Transformer space (e.g., 128 dimensions)
         transformer_dim = 128
+        modality_dim = transformer_dim // 2
         # x = layers.Dense(transformer_dim, activation="relu", name="transformer_projection")(fused_sequence)
 
-        video_modality_bias = self.add_weight(shape=(1, 1, transformer_dim), initializer="zeros", trainable=True, name="video_modality")
-        audio_modality_bias = self.add_weight(shape=(1, 1, transformer_dim), initializer="zeros", trainable=True, name="audio_modality")
+        video_modality_bias = self.add_weight(shape=(1, 1, modality_dim), initializer="zeros", trainable=True, name="video_modality")
+        audio_modality_bias = self.add_weight(shape=(1, 1, modality_dim), initializer="zeros", trainable=True, name="audio_modality")
 
         # Project each modality independently to the transformer space BEFORE joining
-        video_projected = layers.Dense(transformer_dim, activation=None, name="video_proj")(visual_context)
-        audio_projected = layers.Dense(transformer_dim, activation=None, name="audio_proj")(audio_embeddings)
+        video_projected = layers.Dense(modality_dim, activation=None, name="video_proj")(visual_context)
+        audio_projected = layers.Dense(modality_dim, activation=None, name="audio_proj")(audio_embeddings)
 
         # Add Modality Token Bias (Learned or Static) to help attention heads separate signals
-        video_projected = video_projected + video_modality_bias
-        audio_projected = audio_projected + audio_modality_bias
+        # Add Modality Token Bias using explicit Keras Add layers
+        video_projected = layers.Add(name="add_video_modality_bias")([video_projected, video_modality_bias])
+        audio_projected = layers.Add(name="add_audio_modality_bias")([audio_projected, audio_modality_bias])
 
         # Fuse them in the aligned space
-        fused_sequence = layers.Add(name="video_audio_fusion")([audio_projected, video_projected])
+        # fused_sequence = layers.Add(name="video_audio_fusion")([audio_projected, video_projected])
+        fused_sequence = layers.Concatenate(axis=-1, name="video_audio_fusion")([audio_projected, video_projected])
 
         # 5. Add Static Positional Encodings (TFLite converter friendly)
         positions = tf.range(start=0, limit=self._SEQ_LEN, delta=1)
         position_embeddings = layers.Embedding(input_dim=self._SEQ_LEN, output_dim=transformer_dim, name="position_embedding")(positions)
-        x = fused_sequence + position_embeddings
+        # Explicitly add the batch dimension to make it 3D: shape (1, SEQ_LEN, 128)
+        position_embeddings = layers.Lambda(lambda p: tf.expand_dims(p, axis=0), name="expand_pos_dim")(position_embeddings)
+        x = layers.Add(name="add_positional_encoding")([fused_sequence, position_embeddings])
 
         # 6. Apply the Lightweight Transformer Block (Replaces the GRU)
         # Using 4 heads and keeping internal dims matched at 128
@@ -300,12 +308,15 @@ class AdDetectorNN(Model):
 @tf.keras.utils.register_keras_serializable(package="Custom")
 class TimeDistributedMobileNet(layers.Layer):
     
-    def __init__(self, mobilenet_location, video_frame_shape, **kwargs):
+    def __init__(self, mobilenet_location, video_frame_shape, sequence_length, frames_per_step, **kwargs):
 
         # Passing dtype='float32' blocks the mixed_float16 policy from infecting MobileNet
         super(TimeDistributedMobileNet, self).__init__(dtype='float32', **kwargs)
         
         self.video_frame_shape = video_frame_shape
+        self.sequence_length = sequence_length
+        self.frames_per_step = frames_per_step
+        self.total_frames = sequence_length * frames_per_step
         
         self.mobilenet = applications.MobileNetV3Small(
             input_shape=self.video_frame_shape, 
@@ -323,24 +334,40 @@ class TimeDistributedMobileNet(layers.Layer):
 
     def call(self, video_inputs, training=None):
 
-        # Expected input shape: (Batch_Size, TimeSteps, 224, 224, 3)
-        input_shape = tf.shape(video_inputs)
-        batch_size = input_shape[0]
-        timesteps = input_shape[1]
+        # # Expected input shape: (Batch_Size, TimeSteps, 224, 224, 3)
+        # input_shape = tf.shape(video_inputs)
+        # batch_size = input_shape[0]
+        # timesteps = input_shape[1]
         
-        # Collapse Batch and Time dimensions to mimic TimeDistributed manually
-        # Reshaped shape: (Batch_Size * TimeSteps, 224, 224, 3)
-        flattened_frames = tf.reshape(video_inputs, [-1, *self.video_frame_shape])
-        flattened_frames = tf.cast(flattened_frames, tf.float32)
+        # # Collapse Batch and Time dimensions to mimic TimeDistributed manually
+        # # Reshaped shape: (Batch_Size * TimeSteps, 224, 224, 3)
+        # flattened_frames = tf.reshape(video_inputs, [-1, *self.video_frame_shape])
+        # flattened_frames = tf.cast(flattened_frames, tf.float32)
         
-        # Process frames purely in safe float32 space
-        features = self.mobilenet(flattened_frames, training=False) # Shape: (Batch_Size * TimeSteps, 576)
+        # # Process frames purely in safe float32 space
+        # features = self.mobilenet(flattened_frames, training=False) # Shape: (Batch_Size * TimeSteps, 576)
         
-        # Re-inflate the Time axis for your sequential GRU layer
-        # Restored shape: (Batch_Size, TimeSteps, 576)
-        video_sequence = tf.reshape(features, [batch_size, timesteps, 576])
+        # # Re-inflate the Time axis for your sequential GRU layer
+        # # Restored shape: (Batch_Size, TimeSteps, 576)
+        # video_sequence = tf.reshape(features, [batch_size, timesteps, 576])
 
-        return video_sequence
+        # return video_sequence
+
+        # 1. Cast and collapse batch & frame axes to (Batch_Size * total_frames, 224, 224, 3)
+        batch_size = tf.shape(video_inputs)[0]
+        x = tf.cast(video_inputs, tf.float32)
+        flattened_frames = tf.reshape(x, [-1, *self.video_frame_shape])
+        
+        # 2. Extract 576-dim feature vectors per frame
+        features = self.mobilenet(flattened_frames, training=False) # Shape: (Batch_Size * total_frames, 576)
+        
+        # 3. Structure features directly into 4D tensor: (Batch_Size, sequence_length, frames_per_step, 576)
+        structured_video_features = tf.reshape(
+            features, 
+            [batch_size, self.sequence_length, self.frames_per_step, 576]
+        )
+
+        return structured_video_features
 
 @tf.keras.utils.register_keras_serializable(package="Custom")
 class YamnetEmbeddingExtractor(layers.Layer):

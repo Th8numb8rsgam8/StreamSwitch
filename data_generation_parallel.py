@@ -97,8 +97,24 @@ class ParallelFrameGenerator:
         end_video_idx = start_video_idx + self._sequence_length * self._VIDEO_FRAMES_PER_AUDIO * self._VIDEO_FRAME_HOP
         sequence_indices = tf.range(start_video_idx, end_video_idx, self._VIDEO_FRAME_HOP)
 
-        image_paths = tf.vectorized_map(lambda x: tf.strings.join([video_frames, "frame_" + tf.strings.as_string(x) + ".jpg"], separator="/"), sequence_indices)
-        video_sequence = tf.vectorized_map(self._get_video_sequence, image_paths)
+        # 1. Generate image file paths using tf.map_fn
+        image_paths = tf.map_fn(
+            fn=lambda x: tf.strings.join([video_frames, "frame_" + tf.strings.as_string(x) + ".jpg"], separator="/"),
+            elems=sequence_indices,
+            fn_output_signature=tf.string,
+            parallel_iterations=16
+        )
+
+        # 2. Decode JPEGs and resize using tf.map_fn
+        video_sequence = tf.map_fn(
+            fn=self._get_video_sequence,
+            elems=image_paths,
+            fn_output_signature=tf.float32,
+            parallel_iterations=16
+        )
+
+        # image_paths = tf.vectorized_map(lambda x: tf.strings.join([video_frames, "frame_" + tf.strings.as_string(x) + ".jpg"], separator="/"), sequence_indices)
+        # video_sequence = tf.vectorized_map(self._get_video_sequence, image_paths)
         # video_sequence = self._normalize_data(video_sequence)
 
         # Select window hop
