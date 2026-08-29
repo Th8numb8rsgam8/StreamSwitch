@@ -96,10 +96,8 @@ class ParallelFrameGenerator:
         max_video_idx = tf.cast(tf.math.round(tf.cast(total_video_frames, tf.float32) - self._VIDEO_YAMNET_SEQUENCE * self._VIDEO_FRAME_HOP), tf.int32)
 
         start_video_idx = self._get_start_index(video_index, min_video_idx, max_video_idx)
-        end_video_idx = tf.cast(start_video_idx, tf.float32) + self._VIDEO_YAMNET_SEQUENCE * self._VIDEO_FRAME_HOP
-        sequence_indices = tf.linspace(tf.cast(start_video_idx, tf.float32), end_video_idx, tf.cast(self._VIDEO_YAMNET_SEQUENCE, tf.int32))
-        # sequence_indices = tf.range(start_video_idx, end_video_idx, self._VIDEO_FRAME_HOP, dtype=tf.float32)
-        sequence_indices = tf.cast(tf.math.round(sequence_indices), tf.int32)
+        frame_offsets = tf.range(0, tf.cast(self._VIDEO_YAMNET_SEQUENCE, dtype=tf.int32), dtype=tf.float32) * self._VIDEO_FRAME_HOP
+        sequence_indices = tf.cast(tf.math.round(tf.cast(start_video_idx, tf.float32) + frame_offsets), tf.int32)
 
         # 1. Generate image file paths using tf.map_fn
         image_paths = tf.map_fn(
