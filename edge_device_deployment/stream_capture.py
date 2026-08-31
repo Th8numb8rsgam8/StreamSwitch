@@ -11,6 +11,7 @@ import multiprocessing as mp
 from multiprocessing import shared_memory
 import numpy as np
 import tensorflow as tf
+import tflite_runtime.interpreter as tflite
 
 import pdb
 
@@ -48,7 +49,7 @@ class VideoCaptureProcess(mp.Process):
         process_name = mp.current_process().name
         while True:
             # time_prev = datetime.now()
-            ret, self.frame_deposit_array[:] = self.cap.read()
+            # ret, self.frame_deposit_array[:] = self.cap.read()
             # time_next = datetime.now()
             # print(f"{process_name}: {time_next-time_prev}")
 
@@ -135,8 +136,8 @@ def main():
         AUDIO_DEVICE_INDEX = 1
         stream_synchronizer = mp.Event()
 
-        VIDEO_FRAME_SHAPE = (480, 640)
-        AUDIO_CHUNK_SIZE = 2048
+        VIDEO_FRAME_SHAPE = (640, 480)
+        AUDIO_CHUNK_SIZE = 2560
         NUM_AUDIO_CHANNELS = 2
         NUM_CEPSTRAL_FRAMES = 26 
         NUM_CEPSTRAL_COEFFS = 13
@@ -200,7 +201,7 @@ def main():
             # frame_pair.append(video_frame_retrieval.copy())
             # time.sleep(0.01)
             frame = tf.image.convert_image_dtype(video_frame_retrieval, tf.float32)
-            frame = tf.image.resize(frame, (224, 224))
+            # frame = tf.image.resize(frame, (224, 224))
 
             resampled_audio = samplerate.resample(
                     audio_frame_retrieval.astype(np.float32),
@@ -209,31 +210,51 @@ def main():
 
             print(f"AUDIO SHAPE {resampled_audio.shape}")
 
-            normalized_array = librosa.util.normalize(
-                librosa.to_mono(resampled_audio.T))
+            # normalized_array = librosa.util.normalize(
+            #     librosa.to_mono(resampled_audio.T))
 
-            mfcc_coefficients = librosa.feature.mfcc(
-                y=normalized_array, 
-                sr=16000,
-                n_mfcc=NUM_CEPSTRAL_COEFFS,
-                hop_length=512)
+            # mfcc_coefficients = librosa.feature.mfcc(
+            #     y=normalized_array, 
+            #     sr=16000,
+            #     n_mfcc=NUM_CEPSTRAL_COEFFS,
+            #     hop_length=512)
 
-            # window.win_hop = gfcc_win_hop
+            # # window.win_hop = gfcc_win_hop
 
-            gfcc_coefficients = gfcc(
-                sig=normalized_array, 
-                fs=16000, 
-                num_ceps=NUM_CEPSTRAL_COEFFS, 
-                window=window).transpose()
+            # gfcc_coefficients = gfcc(
+            #     sig=normalized_array, 
+            #     fs=16000, 
+            #     num_ceps=NUM_CEPSTRAL_COEFFS, 
+            #     window=window).transpose()
 
-            print(f"MFCC SHAPE: {mfcc_coefficients.shape}")
-            print(f"GFCC SHAPE: {gfcc_coefficients.shape}")
-            # print(f"{process_name} {current_time}: VIDEO FRAME {video_frame_retrieval.shape}")
-            # print(f"{process_name} {current_time}: AUDIO FRAME {audio_frame_retrieval.shape}")
+            # print(f"MFCC SHAPE: {mfcc_coefficients.shape}")
+            # print(f"GFCC SHAPE: {gfcc_coefficients.shape}")
+            print(f"{process_name} {datetime.now()}: VIDEO FRAME {video_frame_retrieval.shape}")
+            print(f"{process_name} {datetime.now()}: AUDIO FRAME {audio_frame_retrieval.shape}")
 
     except KeyboardInterrupt as e:
         print("PROGRAM ABORTED!")
 
 
 if __name__ == "__main__":
+
+    # # Load your FP16 TFLite model
+    # ad_detector = tflite.Interpreter(model_path="ad_detector_fp16.tflite")
+    # ad_detector.allocate_tensors()
+
+    # input_details = ad_detector.get_input_details()
+    # output_details = ad_detector.get_output_details()
+    # 
+    # # Audio spectral input (1, 10, 96, 64)
+    # dummy_audio = np.ones((1, 10, 96, 64), dtype=np.float32)
+
+    # # Video frame input (1, 33, 224, 224, 3)
+    # dummy_video = np.ones((1, 33, 224, 224, 3), dtype=np.float32)
+
+    # ad_detector.set_tensor(input_details[0]['index'], dummy_audio)
+    # ad_detector.set_tensor(input_details[1]['index'], dummy_video)
+
+    # ad_detector.invoke()
+    # predictions = ad_detector.get_tensor(output_details[0]['index'])  
+    # pdb.set_trace()
     main()
