@@ -1,6 +1,7 @@
 import sys
 import time
 from datetime import datetime
+from pathlib import Path
 import multiprocessing as mp
 from multiprocessing import shared_memory
 import numpy as np
@@ -10,6 +11,10 @@ import librosa
 import tflite_runtime.interpreter as tflite
 
 import pdb
+
+sys.path.append(str(Path(__file__).parent.parent.joinpath("yamnet_official")))
+from features import waveform_to_log_mel_spectrogram_patches, pad_waveform
+from params import Params
 
 
 class RealTimeAdDetectorEngine:
@@ -37,7 +42,6 @@ class RealTimeAdDetectorEngine:
         # 2. Sequence Dimensions
         # 33 video frames and 10 audio chunks
         self.num_video_frames = (sequence_length - 1) * video_frames_per_audio // 2 + video_frames_per_audio
-        self.num_audio_chunks = sequence_length
         self.video_frame_shape = video_frame_shape
 
         # Pre-allocate TFLite batch input buffers (1, 10, 96, 64) and (1, 33, 224, 224, 3)
@@ -63,8 +67,8 @@ class RealTimeAdDetectorEngine:
         and executes TFLite inference.
         """
         # 1. Fetch current index and build ordered 33-frame view
-        with self.video_write_head.get_lock():
-            latest_vid_idx = self.video_write_head.value
+        with video_write_head.get_lock():
+            latest_vid_idx = video_write_head.value
 
         vid_indices = [
             (latest_vid_idx - (self.num_video_frames - 1) + i) % self.num_video_frames 
@@ -72,7 +76,7 @@ class RealTimeAdDetectorEngine:
         ]
 
         # 2. Slice from shared memory buffer -> (33, 224, 224, 3) uint8 [BGR]
-        raw_sequence = self.shared_video_ring[vid_indices]
+        raw_sequence = shared_video_ring[vid_indices]
 
         # 3. Vectorized BGR->RGB channel swap + float32 cast directly into TFLite input
         self.tflite_video_input[0][:] = raw_sequence[..., ::-1]
@@ -88,57 +92,37 @@ class RealTimeAdDetectorEngine:
         # Flatten stereo to mono and normalize to [-1.0, 1.0] float32 -> (84480,)
         mono_pcm = ordered_raw_audio.mean(axis=-1).reshape(-1).astype(np.float32) / 32768.0
 
-        # Extract Mel-Spectrogram across the full 84,480 PCM array
-        # Window length: 25ms (400 samples), Hop length: 10ms (160 samples), 64 mel bins
-        stft_spec = librosa.feature.melspectrogram(
-            y=mono_pcm,
-            sr=16000,
-            n_fft=512,
-            win_length=400,
-            hop_length=160,
-            n_mels=64,
-            fmin=125,
-            fmax=7500
-        )
+        waveform_padded = pad_waveform(mono_pcm, Params)
+        _, spectral_features = waveform_to_log_mel_spectrogram_patches(
+                waveform_padded, Params)
 
-        # Convert to log-mel scale -> Shape roughly (528, 64)
-        log_mel_spec = librosa.power_to_db(stft_spec, ref=np.max).T
+        self.tflite_audio_input[0] = spectral_features
 
-        # Slice or reshape into 10 patches of (96, 64) with 0.48s hop (48 STFT frames)
-        # 96 STFT frames = 0.96s per patch
-        audio_patches = np.zeros((10, 96, 64), dtype=np.float32)
-        for i in range(10):
-            start_frame = i * 48  # 0.48s hop = 48 frames
-            end_frame = start_frame + 96
-            if end_frame <= log_mel_spec.shape[0]:
-                audio_patches[i] = log_mel_spec[start_frame:end_frame, :]
-
-        self.tflite_audio_input[0] = audio_patches
-
-        # --- C. Execute TFLite Forward Pass ---
+        # # --- C. Execute TFLite Forward Pass ---
         self.interpreter.set_tensor(self.audio_idx, self.tflite_audio_input)
         self.interpreter.set_tensor(self.video_idx, self.tflite_video_input)
         self.interpreter.invoke()
 
-        # Class index 1 = Commercial
+        # # Class index 1 = Commercial
         raw_probs = self.interpreter.get_tensor(self.output_idx)[0]
-        ad_prob = float(raw_probs[1])
+        print(f"{datetime.now()} {raw_probs} time elapsed {time_elapsed}")
+        # ad_prob = float(raw_probs[1])
 
-        # --- D. Hysteresis State Machine Evaluation ---
-        self.prob_history.append(ad_prob)
-        if len(self.prob_history) > self.history_window:
-            self.prob_history.pop(0)
+        # # --- D. Hysteresis State Machine Evaluation ---
+        # self.prob_history.append(ad_prob)
+        # if len(self.prob_history) > self.history_window:
+        #     self.prob_history.pop(0)
 
-        smoothed_prob = sum(self.prob_history) / len(self.prob_history)
+        # smoothed_prob = sum(self.prob_history) / len(self.prob_history)
 
-        if not self.is_ad_active and smoothed_prob >= self.trigger_threshold:
-            self.is_ad_active = True
-            print(f"\n[STATE CHANGE] COMMERCIAL TRIGGERED | Prob: {smoothed_prob:.3f} >= {self.trigger_threshold}")
-        elif self.is_ad_active and smoothed_prob <= self.release_threshold:
-            self.is_ad_active = False
-            print(f"\n[STATE CHANGE] PROGRAM RETURNED | Prob: {smoothed_prob:.3f} <= {self.release_threshold}")
+        # if not self.is_ad_active and smoothed_prob >= self.trigger_threshold:
+        #     self.is_ad_active = True
+        #     print(f"\n[STATE CHANGE] COMMERCIAL TRIGGERED | Prob: {smoothed_prob:.3f} >= {self.trigger_threshold}")
+        # elif self.is_ad_active and smoothed_prob <= self.release_threshold:
+        #     self.is_ad_active = False
+        #     print(f"\n[STATE CHANGE] PROGRAM RETURNED | Prob: {smoothed_prob:.3f} <= {self.release_threshold}")
 
-        return smoothed_prob, self.is_ad_active
+        # return smoothed_prob, self.is_ad_active
 
 
 class VideoCaptureProcessZeroCopy(mp.Process):
@@ -293,9 +277,9 @@ class AudioCaptureProcessZeroCopy(mp.Process):
         current_idx = 0
 
         while True:
+
             # Block until 160ms of audio arrives from hardware ALSA driver
             data = stream.read(read_frames, exception_on_overflow=False)
-            print(f"\033[31m {datetime.now()} \033[0m")
             numpy_data = np.frombuffer(data, dtype=np.int16).reshape(read_frames, self.channels)
 
             if native_rate == 48000:
@@ -383,7 +367,7 @@ def main():
     video_process.start()
     audio_process.start()
 
-    # Release processes to start capturing
+    # # Release processes to start capturing
     stream_synchronizer.set()
 
     # # 3. Instantiate Engine
@@ -402,6 +386,7 @@ def main():
 
     print("[Main Engine] Warm-up phase: Waiting for 33 shared frames to populate...")
     warmed_up = False
+    Params.tflite_compatible = True
     
     try:
         while True:
@@ -418,14 +403,13 @@ def main():
                         print("\033[32m[Main Engine] Ring buffers populated. Pipeline live!\033[0m")
 
                 if warmed_up:
-                    prob, is_ad = detector.predict(
+                    detector.predict(
                         shared_video_ring=shared_video_ring,
                         video_write_head=video_write_head,
                         shared_audio_ring=shared_audio_ring,
                         audio_write_head=audio_write_head
                     )
 
-                    print(prob)
                     # status = "COMMERCIAL" if is_ad else "CONTENT"
                     # print(f"[{datetime.now().strftime('%H:%M:%S.%f')[:-3]}] Status: {status} | Prob: {prob:.3f}", end="\r")
 
