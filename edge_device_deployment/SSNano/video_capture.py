@@ -1,15 +1,17 @@
 import time
+import subprocess
 import cv2
 import multiprocessing as mp
 from multiprocessing import shared_memory
 import numpy as np
 
+
 class VideoCaptureProcess(mp.Process):
+
     def __init__(
         self,
         write_head,
         deposit_name,
-        video_device_index=0,
         frame_shape=(224, 224, 3),
         num_frames=33,
         target_interval_sec=0.160,  # Exact 160ms = 6.25 FPS
@@ -19,14 +21,34 @@ class VideoCaptureProcess(mp.Process):
         **kwargs
     ):
         super().__init__(*args, **kwargs)
+        self.video_devices = self._probe_video_capture_devices()
         self.write_head = write_head
         self.deposit_name = deposit_name
         self.target_shape = frame_shape
         self.num_frames = num_frames
-        self.video_device_index = video_device_index
         self.target_interval_sec = target_interval_sec
         self.synchronizer = synchronizer
         self.buffer_ready_event = buffer_ready_event
+
+    def _probe_video_capture_devices(self):
+
+        v4l2_video_capture = "/dev/v4l/by-id"
+        video_capture_search  = subprocess.run(
+            f"ls {v4l2_video_capture}", 
+            shell=True, 
+            capture_output=True,
+            text=True)
+
+        video_capture_devices = video_capture_search.stdout.split()
+        video_capture_devices = [
+            v4l2_video_capture + "/" + dev for dev in video_capture_devices
+        ]
+
+        if len(video_capture_devices) == 0:
+            print("No video capture devices detected... exiting!")
+            sys.exit(1)
+
+        return video_capture_devices
 
     def run(self):
         # 1. Attach to shared memory ring buffer
@@ -38,10 +60,16 @@ class VideoCaptureProcess(mp.Process):
         )
 
         # 2. Open hardware camera device
-        cap = cv2.VideoCapture(self.video_device_index)
+        for dev in self.video_devices:
+            cap = cv2.VideoCapture(dev)
+            if cap.isOpened():
+                print(f"Video capture device {dev} successfully opened!")
+                break
+            else:
+                print(f'''\033[31m [VideoProcess] Error: Unable to open capture index {dev} \033[0m''')
+
         if not cap.isOpened():
-            print(f'''
-\033[31m [VideoProcess] Error: Unable to open capture index {self.video_device_index} \033[0m''')
+            print("Failed to open all available video capture devices... exiting!")
             sys.exit(1)
 
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)

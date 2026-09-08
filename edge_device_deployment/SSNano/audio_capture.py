@@ -9,7 +9,6 @@ class AudioCaptureProcess(mp.Process):
         self,
         write_head,
         deposit_name,
-        audio_device_index=1,
         target_chunk=2560,       # Downsampled output samples at 16kHz
         channels=2,
         num_chunks=33,
@@ -19,14 +18,28 @@ class AudioCaptureProcess(mp.Process):
         **kwargs
     ):
         super().__init__(*args, **kwargs)
+        self.audio_device_index = self._probe_audio_device_index()
         self.write_head = write_head
         self.deposit_name = deposit_name
         self.target_chunk = target_chunk  # 2560 samples @ 16kHz = 160ms
         self.channels = channels
         self.num_chunks = num_chunks
-        self.audio_device_index = audio_device_index
         self.synchronizer = synchronizer
         self.buffer_ready_event = buffer_ready_event
+
+    def _probe_audio_device_index(self):
+
+        capture_keyword = "USB"
+        p = pyaudio.PyAudio()
+        device_count = p.get_device_count()
+        
+        for i in range(device_count):
+            info = p.get_device_info_by_index(i)
+            if info.get("maxInputChannels", 0) > 0:
+                device_name = info.get("name", "")
+                if capture_keyword in device_name:
+                    print(f"[Audio] Selected Device Index {i}: '{device_name}'")
+                    return i
 
     def run(self):
 

@@ -1,5 +1,6 @@
 import sys
 import time
+import subprocess
 from datetime import datetime
 from pathlib import Path
 import multiprocessing as mp
@@ -9,10 +10,9 @@ from SSNano import *
 
 import pdb
 
-if __name__ == "__main__":
 
-    VIDEO_DEVICE_INDEX = 0
-    AUDIO_DEVICE_INDEX = 1
+
+if __name__ == "__main__":
 
     VIDEO_FRAME_SHAPE = (224, 224, 3)
     NUM_VIDEO_FRAMES = 33
@@ -27,23 +27,23 @@ if __name__ == "__main__":
     audio_buf_shape = (NUM_AUDIO_CHUNKS, AUDIO_CHUNK_SIZE, NUM_AUDIO_CHANNELS)
 
     video_shm = shared_memory.SharedMemory(
-            create=True, 
-            size=int(np.prod(video_buf_shape) * np.uint8().itemsize))
+        create=True, 
+        size=int(np.prod(video_buf_shape) * np.uint8().itemsize))
 
     audio_shm = shared_memory.SharedMemory(
-            create=True, 
-            size=int(np.prod(audio_buf_shape) * np.int16().itemsize))
+        create=True, 
+        size=int(np.prod(audio_buf_shape) * np.int16().itemsize))
 
     # Shared views in the main process
     shared_video_ring = np.ndarray(
-            video_buf_shape, 
-            dtype=np.uint8, 
-            buffer=video_shm.buf)
+        video_buf_shape, 
+        dtype=np.uint8, 
+        buffer=video_shm.buf)
 
     shared_audio_ring = np.ndarray(
-            audio_buf_shape, 
-            dtype=np.int16, 
-            buffer=audio_shm.buf)
+        audio_buf_shape, 
+        dtype=np.int16, 
+        buffer=audio_shm.buf)
 
     # Atomic write head counters
     video_write_head = mp.RawValue('i', 0)
@@ -57,24 +57,22 @@ if __name__ == "__main__":
     video_process = VideoCaptureProcess(
         write_head=video_write_head,
         deposit_name=video_shm.name,
-        video_device_index=VIDEO_DEVICE_INDEX,
         frame_shape=VIDEO_FRAME_SHAPE,
         num_frames=NUM_VIDEO_FRAMES,
         synchronizer=stream_synchronizer,
         buffer_ready_event=video_ready_evt,
-        name="Video_Capture_Process"
+        name="Video Capture Process"
     )
 
     audio_process = AudioCaptureProcess(
         write_head=audio_write_head,
         deposit_name=audio_shm.name,
-        audio_device_index=AUDIO_DEVICE_INDEX,
         target_chunk=AUDIO_CHUNK_SIZE,
         channels=NUM_AUDIO_CHANNELS,
         num_chunks=NUM_AUDIO_CHUNKS,
         synchronizer=stream_synchronizer,
         buffer_ready_event=audio_ready_evt,
-        name="Audio_Capture_Process"
+        name="Audio Capture Process"
     )
 
     video_process.start()
@@ -93,7 +91,8 @@ if __name__ == "__main__":
     #     history_window=6
     # )
 
-    ad_detector_stages = Path(__file__).parent.parent.joinpath("local_weights", "ad_detector_tflite")
+    ad_detector_stages = Path(__file__).parent.parent\
+        .joinpath("local_weights", "ad_detector_tflite")
     s1_model = ad_detector_stages.joinpath("stage1_mobilenet_fp16.tflite")
     s2_model = ad_detector_stages.joinpath("stage2_aggregator_fp16.tflite")
     s2b_model = ad_detector_stages.joinpath("stage2_yamnet_fp16.tflite")
