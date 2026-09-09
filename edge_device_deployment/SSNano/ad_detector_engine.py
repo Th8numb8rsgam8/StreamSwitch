@@ -1,9 +1,14 @@
 import sys
+import time
+import glob
 import tarfile
 import tempfile
 from pathlib import Path
+import mpv
 import numpy as np
 import ai_edge_litert.interpreter as tflite
+
+import pdb
 
 sys.path.append(
     str(Path(__file__).parent.parent.parent)
@@ -28,6 +33,24 @@ class AcceleratedRealTimeAdDetectorEngine:
         self.aggregated_dim = 1152  # Mean + Max pooled feature dimension
         self.audio_embed_dim = 1024 # YAMNet feature vector dimension
         self.tick_counter = 0
+
+        connected_hdmi_outputs = self._get_connected_hdmi_connectors()
+        if len(connected_hdmi_outputs) > 1:
+            print("WARNING: More than one HDMI output is active, choosing the first one in the list by default...")
+        self._initialize_mpv_player(
+            hdmi_connector=connected_hdmi_outputs[0], 
+            headless=False)
+        pause_ad = True
+        while True:
+            if pause_ad:
+                print("PAUSING")
+                self.player.pause = True
+                time.sleep(5)
+            else:
+                print("PLAYING")
+                self.player.pause = False
+                time.sleep(5)
+            pause_ad ^= True
 
         # ---------------------------------------------------------------------
         # Initialize TFLite YAMNet Frontend
@@ -147,6 +170,67 @@ class AcceleratedRealTimeAdDetectorEngine:
                 
         self.s3_out = self.stage3.get_output_details()[0]['index']
 
+    def _initialize_mpv_player(
+        self, 
+        hdmi_connector: str, 
+        headless: bool):
+        
+        mpv_opts = {
+            "hwdec": "auto",
+            "audio_device": "auto",
+            "fullscreen": True,
+            "keep_open": True,
+            "pause": True
+        }
+
+        if headless:
+            # DRM Direct rendering for Raspberry Pi OS Lite
+            mpv_opts.update({
+                "vo": "gpu",
+                "gpu_context": "drm",
+                "drm_connector": hdmi_connector
+            })
+
+        self.player = mpv.MPV(**mpv_opts)
+        self.player['loop-playlist'] = 'inf'
+
+        ad_files = sorted(glob.glob(str(Path(__file__).parent.joinpath("ad_folder", "*.mp4"))))
+        if not ad_files:
+            print(f"[MPV Warning] No MP4 files found in {ad_folder_path}")
+        else:
+            for ad_path in ad_files:
+                self.player.playlist_append(ad_path)
+            self.player.playlist_pos = 0
+            print(f"[MPV Engine] Pre-loaded {len(ad_files)} ad videos on {hdmi_connector}.")
+
+    def _get_connected_hdmi_connectors(self):
+        """
+        Scans /sys/class/drm for connected HDMI ports.
+        
+        Returns:
+            List of DRM connector names (e.g., ['HDMI-A-1', 'HDMI-A-2'])
+            that have an active/connected display.
+        """
+        drm_path = Path("/sys/class/drm")
+        connected_connectors = []
+
+        if not drm_path.exists():
+            return connected_connectors
+
+        # Iterate over all cardX-HDMI-* directories in sysfs
+        for status_file in drm_path.glob("card*-HDMI-*/status"):
+            try:
+                status = status_file.read_text().strip()
+                if status == "connected":
+                    # Extract connector name (e.g., 'card0-HDMI-A-1' -> 'HDMI-A-2')
+                    folder_name = status_file.parent.name
+                    connector_name = folder_name.split("-", 1)[1]
+                    connected_connectors.append(connector_name)
+            except (PermissionError, OSError):
+                continue
+
+        return connected_connectors
+        
     def predict(
         self, 
         shared_video_ring, 
