@@ -1,20 +1,14 @@
 import sys
+import math
 import time
-import glob
 import tarfile
 import tempfile
 from pathlib import Path
-import mpv
+from dataclasses import dataclass
 import numpy as np
 import ai_edge_litert.interpreter as tflite
 
 import pdb
-
-sys.path.append(
-    str(Path(__file__).parent.parent.parent)
-)
-
-from yamnet_official import pad_waveform, Params
 
 class AcceleratedRealTimeAdDetectorEngine:
 
@@ -23,8 +17,10 @@ class AcceleratedRealTimeAdDetectorEngine:
         stage1_model_path,
         stage2_model_path,
         stage2b_model_path,
-        stage3_model_path
+        stage3_model_path,
+        dev_controller
     ):
+        self.dev_controller = dev_controller
         Params.tflite_compatible = True
         self.video_frame_shape=(224,224,3)
         self.seq_len = 10
@@ -33,24 +29,6 @@ class AcceleratedRealTimeAdDetectorEngine:
         self.aggregated_dim = 1152  # Mean + Max pooled feature dimension
         self.audio_embed_dim = 1024 # YAMNet feature vector dimension
         self.tick_counter = 0
-
-        connected_hdmi_outputs = self._get_connected_hdmi_connectors()
-        if len(connected_hdmi_outputs) > 1:
-            print("WARNING: More than one HDMI output is active, choosing the first one in the list by default...")
-        self._initialize_mpv_player(
-            hdmi_connector=connected_hdmi_outputs[0], 
-            headless=False)
-        pause_ad = True
-        while True:
-            if pause_ad:
-                print("PAUSING")
-                self.player.pause = True
-                time.sleep(5)
-            else:
-                print("PLAYING")
-                self.player.pause = False
-                time.sleep(5)
-            pause_ad ^= True
 
         # ---------------------------------------------------------------------
         # Initialize TFLite YAMNet Frontend
@@ -101,6 +79,41 @@ class AcceleratedRealTimeAdDetectorEngine:
         # Helper offset arrays for fast continuous indexing
         self.vid_offsets = np.arange(-(self.num_video_frames - 1), 1)
         self.aud_offsets = np.arange(-(self.num_video_frames - 1), 1)
+
+    def _pad_waveform(self, waveform: np.ndarray, params) -> np.ndarray:
+        """Pads waveform with silence if needed to get an integral number of patches."""
+        # Convert input to a 1D float32 NumPy array if it isn't one already
+        waveform = np.asarray(waveform, dtype=np.float32)
+
+        # Calculate minimum required waveform length
+        min_waveform_seconds = (
+            params.patch_window_seconds
+            + params.stft_window_seconds
+            - params.stft_hop_seconds
+        )
+        min_num_samples = int(min_waveform_seconds * params.sample_rate)
+        num_samples = waveform.shape[0]
+
+        num_padding_samples = max(0, min_num_samples - num_samples)
+
+        # Round up to an integral number of patch hops
+        num_samples = max(num_samples, min_num_samples)
+        num_samples_after_first_patch = num_samples - min_num_samples
+        hop_samples = int(params.patch_hop_seconds * params.sample_rate)
+
+        num_hops_after_first_patch = math.ceil(
+            num_samples_after_first_patch / hop_samples
+        )
+        num_padding_samples += (
+            hop_samples * num_hops_after_first_patch - num_samples_after_first_patch
+        )
+
+        # Pad with zeros using NumPy
+        padded_waveform = np.pad(
+            waveform, (0, num_padding_samples), mode='constant', constant_values=0.0
+        )
+
+        return padded_waveform
 
     def _initialize_yamnet_frontend(self):
 
@@ -169,67 +182,6 @@ class AcceleratedRealTimeAdDetectorEngine:
                 self.s3_visual_in = inp['index']
                 
         self.s3_out = self.stage3.get_output_details()[0]['index']
-
-    def _initialize_mpv_player(
-        self, 
-        hdmi_connector: str, 
-        headless: bool):
-        
-        mpv_opts = {
-            "hwdec": "auto",
-            "audio_device": "auto",
-            "fullscreen": True,
-            "keep_open": True,
-            "pause": True
-        }
-
-        if headless:
-            # DRM Direct rendering for Raspberry Pi OS Lite
-            mpv_opts.update({
-                "vo": "gpu",
-                "gpu_context": "drm",
-                "drm_connector": hdmi_connector
-            })
-
-        self.player = mpv.MPV(**mpv_opts)
-        self.player['loop-playlist'] = 'inf'
-
-        ad_files = sorted(glob.glob(str(Path(__file__).parent.joinpath("ad_folder", "*.mp4"))))
-        if not ad_files:
-            print(f"[MPV Warning] No MP4 files found in {ad_folder_path}")
-        else:
-            for ad_path in ad_files:
-                self.player.playlist_append(ad_path)
-            self.player.playlist_pos = 0
-            print(f"[MPV Engine] Pre-loaded {len(ad_files)} ad videos on {hdmi_connector}.")
-
-    def _get_connected_hdmi_connectors(self):
-        """
-        Scans /sys/class/drm for connected HDMI ports.
-        
-        Returns:
-            List of DRM connector names (e.g., ['HDMI-A-1', 'HDMI-A-2'])
-            that have an active/connected display.
-        """
-        drm_path = Path("/sys/class/drm")
-        connected_connectors = []
-
-        if not drm_path.exists():
-            return connected_connectors
-
-        # Iterate over all cardX-HDMI-* directories in sysfs
-        for status_file in drm_path.glob("card*-HDMI-*/status"):
-            try:
-                status = status_file.read_text().strip()
-                if status == "connected":
-                    # Extract connector name (e.g., 'card0-HDMI-A-1' -> 'HDMI-A-2')
-                    folder_name = status_file.parent.name
-                    connector_name = folder_name.split("-", 1)[1]
-                    connected_connectors.append(connector_name)
-            except (PermissionError, OSError):
-                continue
-
-        return connected_connectors
         
     def predict(
         self, 
@@ -286,7 +238,7 @@ class AcceleratedRealTimeAdDetectorEngine:
             mono_pcm = ordered_raw_audio.mean(axis=-1)\
                 .reshape(-1)\
                 .astype(np.float32) / 32768.0
-            waveform_padded = pad_waveform(mono_pcm, Params)
+            waveform_padded = self._pad_waveform(mono_pcm, Params)
             self.yamnet_tflite_frontend.set_tensor(
                 self.waveform_input_idx, waveform_padded)
             self.yamnet_tflite_frontend.invoke()
@@ -381,7 +333,7 @@ class FullRealTimeAdDetectorEngine:
         # Flatten stereo to mono and normalize to [-1.0, 1.0] float32 -> (84480,)
         mono_pcm = ordered_raw_audio.mean(axis=-1).reshape(-1).astype(np.float32) / 32768.0
 
-        waveform_padded = pad_waveform(mono_pcm, Params)
+        waveform_padded = self._pad_waveform(mono_pcm, Params)
         # spectral_features = self.yamnet_frontend.get_log_mel_spectrogram(waveform_padded.numpy())
         _, spectral_features = waveform_to_log_mel_spectrogram_patches(
             waveform_padded, Params)
@@ -397,3 +349,38 @@ class FullRealTimeAdDetectorEngine:
         # # Class index 1 = Commercial
         raw_probs = self.interpreter.get_tensor(self.output_idx)[0]
         ad_prob = float(raw_probs[1])
+
+
+"""Hyperparameters for YAMNet."""
+# The following hyperparameters (except patch_hop_seconds) were used to train YAMNet,
+# so expect some variability in performance if you change these. The patch hop can
+# be changed arbitrarily: a smaller hop should give you more patches from the same
+# clip and possibly better performance at a larger computational cost.
+@dataclass(frozen=True)  # Instances of this class are immutable.
+class Params:
+  sample_rate: float = 16000.0
+  stft_window_seconds: float = 0.025
+  stft_hop_seconds: float = 0.010
+  mel_bands: int = 64
+  mel_min_hz: float = 125.0
+  mel_max_hz: float = 7500.0
+  log_offset: float = 0.001
+  patch_window_seconds: float = 0.96
+  patch_hop_seconds: float = 0.48
+
+  @property
+  def patch_frames(self):
+    return int(round(self.patch_window_seconds / self.stft_hop_seconds))
+
+  @property
+  def patch_bands(self):
+    return self.mel_bands
+
+  num_classes: int = 521
+  conv_padding: str = 'same'
+  batchnorm_center: bool = True
+  batchnorm_scale: bool = False
+  batchnorm_epsilon: float = 1e-4
+  classifier_activation: str = 'sigmoid'
+
+  tflite_compatible: bool = False

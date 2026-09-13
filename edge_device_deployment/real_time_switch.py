@@ -53,6 +53,8 @@ if __name__ == "__main__":
     audio_ready_evt = mp.Event()
     stream_synchronizer = mp.Event()
 
+    dev_controller = DeviceController()
+
     # 2. Launch Subprocesses
     video_process = VideoCaptureProcess(
         write_head=video_write_head,
@@ -102,7 +104,8 @@ if __name__ == "__main__":
         stage1_model_path=s1_model,
         stage2_model_path=s2_model,
         stage2b_model_path=s2b_model,
-        stage3_model_path=s3_model
+        stage3_model_path=s3_model,
+        dev_controller=dev_controller
     )
 
     SAMPLE_INTERVAL = 0.160  # 160ms sampling cadence

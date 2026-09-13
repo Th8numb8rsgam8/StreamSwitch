@@ -109,40 +109,6 @@ def pad_waveform(waveform, params):
   return padded_waveform
 
 
-def pad_waveform_free(waveform: np.ndarray, params) -> np.ndarray:
-  """Pads waveform with silence if needed to get an integral number of patches."""
-  # Convert input to a 1D float32 NumPy array if it isn't one already
-  waveform = np.asarray(waveform, dtype=np.float32)
-
-  # Calculate minimum required waveform length
-  min_waveform_seconds = (
-      params.patch_window_seconds
-      + params.stft_window_seconds
-      - params.stft_hop_seconds
-  )
-  min_num_samples = int(min_waveform_seconds * params.sample_rate)
-  num_samples = waveform.shape[0]
-
-  num_padding_samples = max(0, min_num_samples - num_samples)
-
-  # Round up to an integral number of patch hops
-  num_samples = max(num_samples, min_num_samples)
-  num_samples_after_first_patch = num_samples - min_num_samples
-  hop_samples = int(params.patch_hop_seconds * params.sample_rate)
-
-  num_hops_after_first_patch = math.ceil(
-      num_samples_after_first_patch / hop_samples
-  )
-  num_padding_samples += (
-      hop_samples * num_hops_after_first_patch - num_samples_after_first_patch
-  )
-
-  # Pad with zeros using NumPy
-  padded_waveform = np.pad(
-      waveform, (0, num_padding_samples), mode='constant', constant_values=0.0
-  )
-  return padded_waveform
-
 def _tflite_stft_magnitude(signal, frame_length, frame_step, fft_length):
   """TF-Lite-compatible version of tf.abs(tf.signal.stft())."""
   def _hann_window():
