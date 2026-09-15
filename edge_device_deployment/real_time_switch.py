@@ -93,12 +93,20 @@ if __name__ == "__main__":
     #     history_window=6
     # )
 
-    ad_detector_stages = Path(__file__).parent.parent\
-        .joinpath("local_weights", "ad_detector_tflite")
-    s1_model = ad_detector_stages.joinpath("stage1_mobilenet_fp16.tflite")
-    s2_model = ad_detector_stages.joinpath("stage2_aggregator_fp16.tflite")
-    s2b_model = ad_detector_stages.joinpath("stage2_yamnet_fp16.tflite")
-    s3_model = ad_detector_stages.joinpath("stage3_classifier_fp16.tflite")
+    if "__compiled__" in globals():
+        ad_detector_location = Path(sys.argv[0]).parent.resolve()
+    else:
+        ad_detector_location = Path(__file__).parent.parent.joinpath("local_weights")
+
+    for stage in ad_detector_location.rglob("stage*.tflite"):
+        if "mobilenet" in stage.name:
+            s1_model = stage
+        elif "aggregator" in stage.name:
+            s2_model = stage
+        elif "yamnet" in stage.name:
+            s2b_model = stage
+        elif "classifier" in stage.name:
+            s3_model = stage
 
     detector = AcceleratedRealTimeAdDetectorEngine(
         stage1_model_path=s1_model,

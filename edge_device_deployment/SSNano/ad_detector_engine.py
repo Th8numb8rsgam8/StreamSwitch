@@ -117,8 +117,11 @@ class AcceleratedRealTimeAdDetectorEngine:
 
     def _initialize_yamnet_frontend(self):
 
-        yamnet_tflite_location = Path(__file__).parent.parent.parent.joinpath(
-            "local_weights", "yamnet_tflite", "yamnet_tflite.tar.gz")
+        if "__compiled__" in globals():
+            yamnet_tflite_location = Path(sys.argv[0]).parent.joinpath("yamnet_tflite.tar.gz")
+        else:
+            yamnet_tflite_location = Path(__file__).parent.parent.parent.joinpath(
+                "local_weights", "yamnet_tflite", "yamnet_tflite.tar.gz")
 
         with tempfile.TemporaryDirectory() as yamnet_extract_dir:
             with tarfile.open(yamnet_tflite_location, "r:gz") as tar:

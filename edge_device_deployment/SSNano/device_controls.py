@@ -1,4 +1,5 @@
 import os
+import sys
 import time
 import re
 import sys
@@ -125,11 +126,14 @@ class DeviceController:
         self.player = mpv.MPV(**mpv_opts)
         self.player['loop-playlist'] = 'inf'
 
-        ad_files = sorted(glob.glob(str(Path(__file__).parent.joinpath("ad_folder", "*.mp4"))))
-        if not ad_files:
-            print(f"[MPV Warning] No MP4 files found in {ad_folder_path}")
+        if "__compiled__" in globals():
+            ad_files_dir = Path(sys.argv[0]).parent.resolve()
         else:
-            for ad_path in ad_files:
-                self.player.playlist_append(ad_path)
-            self.player.playlist_pos = 0
-            print(f"[MPV Engine] Pre-loaded {len(ad_files)} ad videos on {hdmi_connector}.")
+            ad_files_dir = Path(__file__).parent.resolve()
+
+        for ad_path in ad_files_dir.rglob("*.mp4"):
+            self.player.playlist_append(str(ad_path))
+        self.player.playlist_pos = 0
+        if len(self.player.playlist) == 0:
+            print(f"[MPV Warning] No MP4 files found.")
+        print(f"[MPV Engine] Pre-loaded {len(self.player.playlist)} ad videos on {hdmi_connector}.")
