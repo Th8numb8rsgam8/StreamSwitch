@@ -1,6 +1,11 @@
 ai-edge-litert==2.2.0
 backports-strenum==1.2.8
+bluezero==0.9.1
+certifi==2026.7.22
+charset-normalizer==3.5.1
+dbus-python==1.4.0
 flatbuffers==25.12.19
+idna==3.20
 ml-dtypes==0.6.0
 nuitka==4.2.1
 numpy==2.2.6
@@ -8,7 +13,12 @@ opencv-python-headless==4.12.0.88
 packaging==26.3
 protobuf==7.36.1
 pyaudio==0.2.14
+pycairo==1.29.1
+pygobject==3.50.2
+pyjwt==2.15.0
 python-mpv==1.0.8
+requests==2.34.2
 tqdm==4.70.0
 typing-extensions==4.16.0
+urllib3==2.8.0
 zstandard==0.25.0
