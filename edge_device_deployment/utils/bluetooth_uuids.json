@@ -1,0 +1,26 @@
+
+{
+	"service_uuid":  "fb276586-c61e-4661-82f0-1103de595d24",
+	"characteristics": {
+		"SSID_CHAR_UUID":
+        { 
+            "uuid": "dec7d35a-b792-407c-90c9-23ef450fa12e",
+            "properties": ["write"]
+        },
+        "PASS_CHAR_UUID":
+        {
+            "uuid": "4f288931-5c70-4dae-8a7d-0a9114c5a5d3",
+            "properties": ["write"]
+        },
+        "JWT_CHAR_UUID":
+        {
+            "uuid": "bbdbee0a-d16f-4f92-a46d-27b86ec71884",
+            "properties": ["write"]
+        },
+        "STATUS_CHAR_UUID":
+        {
+            "uuid": "aec78c7c-4833-416b-b960-8db0f3e843e7",
+            "properties": ["read", "notify"]
+        }
+    }
+}

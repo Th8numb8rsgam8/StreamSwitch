@@ -9,16 +9,12 @@ import threading
 from gi.repository import GLib
 # from bluezero import peripheral
 from bluezero import localGATT, GATT, advertisement
+from network_manager import NetworkManager
 
 import pdb
 
 # os.environ["GI_TYPELIB_PATH"] = "/usr/lib/aarch64-linux-gnu/girepository-1.0"
 
-SERVICE_UUID = 'fb276586-c61e-4661-82f0-1103de595d24'
-SSID_CHAR_UUID = 'dec7d35a-b792-407c-90c9-23ef450fa12e'
-PASS_CHAR_UUID = '4f288931-5c70-4dae-8a7d-0a9114c5a5d3'
-JWT_CHAR_UUID = 'bbdbee0a-d16f-4f92-a46d-27b86ec71884'
-STATUS_CHAR_UUID = 'aec78c7c-4833-416b-b960-8db0f3e843e7'
 
 class ProvisioningStore:
     SSID = None
@@ -120,48 +116,52 @@ class HardwareRegistration:
                 print(f"[Provisioner] Target Backend URL: {backend_url}")
             else:
                 raise Exception("backendUrl missing from JWT")
-                # print(f"[Provisioner] No 'backendUrl' found in JWT.")
-                # HardwareRegistration.update_status("ERROR_INVALID_JWT")
-                # return
+
         except Exception as e:
             print(f"[Provisioner] Invalid JWT payload: {e}")
             cls.update_status("ERROR_INVALID_JWT")
             store.IS_PROVISIONING = False
-            # HardwareRegistration.update_status("ERROR_INVALID_JWT")
             return
 
         cls.update_status("CONNECTING_WIFI")
-        # HardwareRegistration.update_status("CONNECTING_WIFI")
-        # print(f"[Provisioner] Atempting connection to Wi-Fi SSID: {store.SSID}...")
+        print(f"[Provisioner] Atempting connection to Wi-Fi SSID: {store.SSID}...")
 
-        connect_wifi_cmd = [
-            "sudo", 
-            "nmcli", 
-            "dev", 
-            "wifi", 
-            "connect", 
-            store.SSID,
-            "password", 
-            store.PASSWORD
-        ]
-        res = subprocess.run(connect_wifi_cmd, capture_output=True, text=True)
-            
-        if res.returncode != 0:
-            print(f"[Provisioner] Wi-Fi connection failed: {res.stderr}")
-            cls.update_status("ERROR_WIFI_FAILED")
-            store.IS_PROVISIONING = False
-            return
+        success = NetworkManager.connect_new_wifi_securely(store.SSID, store.PASSWORD)
+        if success:
+            cls.update_status("VERIFYING_NETWORK")
+            if NetworkManager.check_online_status():
+                print("Network connection verified")
+            else:
+                cls.update_status("ERROR_NO_INTERNET")
+
+        # connect_wifi_cmd = [
+        #     "sudo", 
+        #     "nmcli", 
+        #     "dev", 
+        #     "wifi", 
+        #     "connect", 
+        #     store.SSID,
+        #     "password", 
+        #     store.PASSWORD
+        # ]
+        # res = subprocess.run(connect_wifi_cmd, capture_output=True, text=True)
+        #     
+        # if res.returncode != 0:
+        #     print(f"[Provisioner] Wi-Fi connection failed: {res.stderr}")
+        #     cls.update_status("ERROR_WIFI_FAILED")
+        #     store.IS_PROVISIONING = False
+        #     return
 
         # print("[Provisioner] Wi-Fi connected! Verifying connection...")
-        cls.update_status("VERIFYING_NETWORK")
 
-        ping = subprocess.run(["ping", "-c", "3", "8.8.8.8"], capture_output=True, text=True)
-        if ping.returncode != 0:
-            print("[Provisioner] No internet connection.")
-            cls.update_status("ERROR_NO_INTERNET")
-            return
+        # ping = subprocess.run(["ping", "-c", "3", "8.8.8.8"], capture_output=True, text=True)
+        # if ping.returncode != 0:
+        #     print("[Provisioner] No internet connection.")
+        #     cls.update_status("ERROR_NO_INTERNET")
+        #     return
 
         print("[Provisioner] Internet access is established!")
+
         cls.update_status("REGISTERING_BACKEND")
         hardware_id = cls.get_hardware_id()
 
@@ -182,7 +182,6 @@ class HardwareRegistration:
                 headers=headers, 
                 timeout=10
             )
-            pdb.set_trace()
             if response.status_code in (200, 201):
                 print("[Provisioner] Hardware registration successful!")
                 cls.update_status("SUCCESS")
@@ -196,19 +195,71 @@ class HardwareRegistration:
             store.IS_PROVISIONING = False
 
 
-# Configure BLE GATT Service
-check_bluetooth_mac_addr = subprocess.run(
-    "bluetoothctl list | awk '{print $2}'", 
-    shell=True, 
-    capture_output=True, 
-    text=True
-)
+class BluetoothService:
 
-if check_bluetooth_mac_addr.returncode != 0 or not check_bluetooth_mac_addr.stdout.strip():
-    print("No MAC Address found for Bluetooth adapter")
-    sys.exit(1)
+    def __init__(self, service_uuid, characteristics, bluetooth_mac_addr):
 
-bluetooth_mac_addr = check_bluetooth_mac_addr.stdout.strip()
+        self._bluetooth_mac_addr = bluetooth_mac_addr
+        self._service_uuid = service_uuid
+
+        self._app = localGATT.Application()
+        self._service = localGATT.Service(1, self._service_uuid, primary=True)
+
+        self._ssid_char = localGATT.Characteristic(
+            1, 1, 
+            characteristics["SSID_CHAR_UUID"]["uuid"], 
+            [], False, 
+            characteristics["SSID_CHAR_UUID"]["properties"])
+        self._ssid_char.write_callback = HardwareRegistration.write_ssid
+
+        self._pass_char = localGATT.Characteristic(
+            1, 2, 
+            characteristics["PASS_CHAR_UUID"]["uuid"], 
+            [], False, 
+            characteristics["PASS_CHAR_UUID"]["properties"])
+        self._pass_char.write_callback = HardwareRegistration.write_password
+
+        self._jwt_char = localGATT.Characteristic(
+            1, 3, 
+            characteristics["JWT_CHAR_UUID"]["uuid"],
+            [], False, 
+            characteristics["JWT_CHAR_UUID"]["properties"])
+        self._jwt_char.write_callback = HardwareRegistration.write_jwt
+
+        self._status_char = localGATT.Characteristic(
+            1, 4, 
+            characteristics["STATUS_CHAR_UUID"]["uuid"], 
+            list(b'WAITING'), True, 
+            characteristics["STATUS_CHAR_UUID"]["properties"])
+        self._status_char.read_callback = HardwareRegistration.read_status
+
+        HardwareRegistration.status_char = self._status_char
+
+    def run(self):
+        
+        self._app.add_managed_object(self._service)
+        self._app.add_managed_object(self._ssid_char)
+        self._app.add_managed_object(self._pass_char)
+        self._app.add_managed_object(self._jwt_char)
+        self._app.add_managed_object(self._status_char)
+
+        print("Starting BLE GATT Provisioning Server...")
+        srv_mng = GATT.GattManager(adapter_addr=self._bluetooth_mac_addr)
+        srv_mng.register_application(self._app, {})
+
+        ble_advert = advertisement.Advertisement(1, 'peripheral')
+        ble_advert.local_name = 'Pi-Provisioner'
+        ble_advert.service_UUIDs = [self._service_uuid]
+
+        ad_manager = advertisement.AdvertisingManager(adapter_addr=self._bluetooth_mac_addr)
+        ad_manager.register_advertisement(ble_advert, {})
+
+        loop = GLib.MainLoop()
+        try:
+            loop.run()
+        except KeyboardInterrupt:
+            loop.quit()
+
 # app = peripheral.Peripheral(adapter_address=bluetooth_mac_addr, local_name='Pi-Provisioner')
 # app.add_service(srv_id=1, uuid=SERVICE_UUID, primary=True)
 # 
@@ -241,48 +292,53 @@ bluetooth_mac_addr = check_bluetooth_mac_addr.stdout.strip()
 #     notify_callback=HardwareRegistration.status_notify_cb # Required for BlueZ D-Bus signal dispatch
 # )
 
+def execute_bluetooth_service():
+
+    # Configure BLE GATT Service
+    check_bluetooth_mac_addr = subprocess.run(
+        "bluetoothctl list | awk '{print $2}'", 
+        shell=True, 
+        capture_output=True, 
+        text=True
+    )
+
+    if check_bluetooth_mac_addr.returncode != 0 or not check_bluetooth_mac_addr.stdout.strip():
+        print("No MAC Address found for Bluetooth adapter")
+        sys.exit(1)
+
+    bluetooth_mac_addr = check_bluetooth_mac_addr.stdout.strip()
+
+    with open("bluetooth_uuids.json") as f:
+        bluetooth_uuids = json.load(f)
+
+    service_uuid = bluetooth_uuids["service_uuid"]
+    characteristics = bluetooth_uuids["characteristics"]
+    bluetooth_service = BluetoothService(service_uuid, characteristics, bluetooth_mac_addr)
+    bluetooth_service.run()
+
 
 if __name__ == '__main__':
 
     # print("Starting BLE GATT Provisioning Server...")
     # app.publish()
 
-    app = localGATT.Application()
-    service = localGATT.Service(1, SERVICE_UUID, primary=True)
+    if NetworkManager.check_online_status():
+        current_ssid = NetworkManager.get_current_wifi_ssid()
+        print(f"Already connected to {current_ssid}")
+    else:
 
-    ssid_char = localGATT.Characteristic(1, 1, SSID_CHAR_UUID, [], False, ['write'])
-    ssid_char.write_callback = HardwareRegistration.write_ssid
+        available_profiles = NetworkManager.get_connectable_profiles()
+        num_profiles = len(available_profiles)
+        if num_profiles > 0:
+            for profile in available_profiles:
+                if NetworkManager.connect_existing_profile(profile):
+                    if NetworkManager.check_online_status():
+                        print(f"Connected to existing profile {profile} and network connection verified.")
+                        break
+                else:
+                    num_profiles -= 1
 
-    pass_char = localGATT.Characteristic(1, 2, PASS_CHAR_UUID, [], False, ['write'])
-    pass_char.write_callback = HardwareRegistration.write_password
+        if num_profiles == 0:
+            print("No known saved profiles are currently in range.")
+            execute_bluetooth_service()
 
-    jwt_char = localGATT.Characteristic(1, 3, JWT_CHAR_UUID, [], False, ['write'])
-    jwt_char.write_callback = HardwareRegistration.write_jwt
-
-    status_char = localGATT.Characteristic(1, 4, STATUS_CHAR_UUID, list(b'WAITING'), True, ['read', 'notify'])
-    status_char.read_callback = HardwareRegistration.read_status
-
-    HardwareRegistration.status_char = status_char
-    
-    app.add_managed_object(service)
-    app.add_managed_object(ssid_char)
-    app.add_managed_object(pass_char)
-    app.add_managed_object(jwt_char)
-    app.add_managed_object(status_char)
-
-    print("Starting BLE GATT Provisioning Server...")
-    srv_mng = GATT.GattManager(adapter_addr=bluetooth_mac_addr)
-    srv_mng.register_application(app, {})
-
-    ble_advert = advertisement.Advertisement(1, 'peripheral')
-    ble_advert.local_name = 'Pi-Provisioner'
-    ble_advert.service_UUIDs = [SERVICE_UUID]
-
-    ad_manager = advertisement.AdvertisingManager(adapter_addr=bluetooth_mac_addr)
-    ad_manager.register_advertisement(ble_advert, {})
-
-    loop = GLib.MainLoop()
-    try:
-        loop.run()
-    except KeyboardInterrupt:
-        loop.quit()
