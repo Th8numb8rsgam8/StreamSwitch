@@ -2,19 +2,16 @@ import os
 import sys
 import json
 import uuid
+import time
 import subprocess
 import requests
 import jwt
 import threading
 from gi.repository import GLib
-# from bluezero import peripheral
 from bluezero import localGATT, GATT, advertisement
 from network_manager import NetworkManager
 
 import pdb
-
-# os.environ["GI_TYPELIB_PATH"] = "/usr/lib/aarch64-linux-gnu/girepository-1.0"
-
 
 class ProvisioningStore:
     SSID = None
@@ -100,11 +97,6 @@ class HardwareRegistration:
                 thread = threading.Thread(target=cls._run_provisioning_flow, daemon=True)
                 thread.start()
 
-    # @staticmethod
-    # def check_and_trigger():
-    #     if store.SSID and store.PASSWORD and store.JWT and store.JWT_COMPLETE:
-    #         threading.Thread(target=HardwareRegistration.attempt_provisioning, daemon=True).start()
-
     @classmethod
     def _run_provisioning_flow(cls):
         print("[Provisioner] Starting async provisioning worker thread...")
@@ -128,37 +120,12 @@ class HardwareRegistration:
 
         success = NetworkManager.connect_new_wifi_securely(store.SSID, store.PASSWORD)
         if success:
+            time.sleep(5)
             cls.update_status("VERIFYING_NETWORK")
             if NetworkManager.check_online_status():
                 print("Network connection verified")
             else:
                 cls.update_status("ERROR_NO_INTERNET")
-
-        # connect_wifi_cmd = [
-        #     "sudo", 
-        #     "nmcli", 
-        #     "dev", 
-        #     "wifi", 
-        #     "connect", 
-        #     store.SSID,
-        #     "password", 
-        #     store.PASSWORD
-        # ]
-        # res = subprocess.run(connect_wifi_cmd, capture_output=True, text=True)
-        #     
-        # if res.returncode != 0:
-        #     print(f"[Provisioner] Wi-Fi connection failed: {res.stderr}")
-        #     cls.update_status("ERROR_WIFI_FAILED")
-        #     store.IS_PROVISIONING = False
-        #     return
-
-        # print("[Provisioner] Wi-Fi connected! Verifying connection...")
-
-        # ping = subprocess.run(["ping", "-c", "3", "8.8.8.8"], capture_output=True, text=True)
-        # if ping.returncode != 0:
-        #     print("[Provisioner] No internet connection.")
-        #     cls.update_status("ERROR_NO_INTERNET")
-        #     return
 
         print("[Provisioner] Internet access is established!")
 
@@ -197,13 +164,36 @@ class HardwareRegistration:
 
 class BluetoothService:
 
-    def __init__(self, service_uuid, characteristics, bluetooth_mac_addr):
+    def __init__(self, check_interval=120):
+
+        self._check_interval = check_interval
+
+        # Configure BLE GATT Service
+        check_bluetooth_mac_addr = subprocess.run(
+            "bluetoothctl list | awk '{print $2}'", 
+            shell=True, 
+            capture_output=True, 
+            text=True
+        )
+
+        if check_bluetooth_mac_addr.returncode != 0 or not check_bluetooth_mac_addr.stdout.strip():
+            print("No MAC Address found for Bluetooth adapter")
+            sys.exit(1)
+
+        bluetooth_mac_addr = check_bluetooth_mac_addr.stdout.strip()
+
+        with open("bluetooth_uuids.json") as f:
+            bluetooth_uuids = json.load(f)
+
+        service_uuid = bluetooth_uuids["service_uuid"]
+        characteristics = bluetooth_uuids["characteristics"]
 
         self._bluetooth_mac_addr = bluetooth_mac_addr
         self._service_uuid = service_uuid
 
         self._app = localGATT.Application()
         self._service = localGATT.Service(1, self._service_uuid, primary=True)
+        self._is_ble_active = False
 
         self._ssid_char = localGATT.Characteristic(
             1, 1, 
@@ -235,110 +225,82 @@ class BluetoothService:
 
         HardwareRegistration.status_char = self._status_char
 
-    def run(self):
-        
         self._app.add_managed_object(self._service)
         self._app.add_managed_object(self._ssid_char)
         self._app.add_managed_object(self._pass_char)
         self._app.add_managed_object(self._jwt_char)
         self._app.add_managed_object(self._status_char)
 
+        self._ble_advert = advertisement.Advertisement(1, 'peripheral')
+        self._ble_advert.local_name = 'Pi-Provisioner'
+        self._ble_advert.service_UUIDs = [self._service_uuid]
+
+        self._srv_mngr = GATT.GattManager(adapter_addr=self._bluetooth_mac_addr)
+        self._ad_mngr = advertisement.AdvertisingManager(adapter_addr=self._bluetooth_mac_addr)
+
+    def start_ble_service(self):
+
+        if self._is_ble_active:
+            return
+
         print("Starting BLE GATT Provisioning Server...")
-        srv_mng = GATT.GattManager(adapter_addr=self._bluetooth_mac_addr)
-        srv_mng.register_application(self._app, {})
+        self._srv_mngr.register_application(self._app, {})
+        self._ad_mngr.register_advertisement(self._ble_advert, {})
+        self._is_ble_active = True
 
-        ble_advert = advertisement.Advertisement(1, 'peripheral')
-        ble_advert.local_name = 'Pi-Provisioner'
-        ble_advert.service_UUIDs = [self._service_uuid]
+    def stop_ble_service(self):
 
-        ad_manager = advertisement.AdvertisingManager(adapter_addr=self._bluetooth_mac_addr)
-        ad_manager.register_advertisement(ble_advert, {})
+        if not self._is_ble_active:
+            return
 
-        loop = GLib.MainLoop()
+        self._srv_mngr.unregister_application(self._app)
+        self._ad_mngr.unregister_advertisement(self._ble_advert)
+        self._is_ble_active = False
+
+
+    def check_network_connectivity(self):
+
+        if NetworkManager.check_online_status():
+            current_ssid = NetworkManager.get_current_wifi_ssid()
+            print(f"Already connected to {current_ssid}")
+            if self._is_ble_active:
+                self.stop_ble_service()
+        else:
+            available_profiles = NetworkManager.get_connectable_profiles()
+            num_profiles = len(available_profiles)
+            if num_profiles > 0:
+                for profile in available_profiles:
+                    if NetworkManager.connect_existing_profile(profile):
+                        if NetworkManager.check_online_status():
+                            print(f"Connected to existing profile {profile} and network connection verified.")
+                            if self._is_ble_active:
+                                self.stop_ble_service()
+                            break
+                    else:
+                        num_profiles -= 1
+
+            if num_profiles == 0:
+                print("No known saved profiles are currently in range.")
+                if not self._is_ble_active:
+                    self.start_ble_service()
+
+        return True
+
+    def run(self):
+
+        self.check_network_connectivity()
+
+        GLib.timeout_add_seconds(self._check_interval, self.check_network_connectivity)
+
+        self.loop = GLib.MainLoop()
         try:
-            loop.run()
+            self.loop.run()
         except KeyboardInterrupt:
-            loop.quit()
-
-# app = peripheral.Peripheral(adapter_address=bluetooth_mac_addr, local_name='Pi-Provisioner')
-# app.add_service(srv_id=1, uuid=SERVICE_UUID, primary=True)
-# 
-# app.add_characteristic(
-#     srv_id=1, chr_id=1, uuid=SSID_CHAR_UUID,
-#     value=[], notifying=False, flags=['write'],
-#     write_callback=HardwareRegistration.write_ssid
-# )
-# 
-# app.add_characteristic(
-#     srv_id=1, chr_id=2, uuid=PASS_CHAR_UUID,
-#     value=[], notifying=False, flags=['write'],
-#     write_callback=HardwareRegistration.write_password
-# )
-# 
-# app.add_characteristic(
-#     srv_id=1, chr_id=3, uuid=JWT_CHAR_UUID,
-#     value=[], notifying=False, flags=['write'],
-#     write_callback=HardwareRegistration.write_jwt
-# )
-# 
-# app.add_characteristic(
-#     srv_id=1, 
-#     chr_id=4, 
-#     uuid=STATUS_CHAR_UUID,
-#     value=list(b'WAITING'), 
-#     notifying=True, 
-#     flags=['read', 'notify'],
-#     read_callback=HardwareRegistration.read_status,
-#     notify_callback=HardwareRegistration.status_notify_cb # Required for BlueZ D-Bus signal dispatch
-# )
-
-def execute_bluetooth_service():
-
-    # Configure BLE GATT Service
-    check_bluetooth_mac_addr = subprocess.run(
-        "bluetoothctl list | awk '{print $2}'", 
-        shell=True, 
-        capture_output=True, 
-        text=True
-    )
-
-    if check_bluetooth_mac_addr.returncode != 0 or not check_bluetooth_mac_addr.stdout.strip():
-        print("No MAC Address found for Bluetooth adapter")
-        sys.exit(1)
-
-    bluetooth_mac_addr = check_bluetooth_mac_addr.stdout.strip()
-
-    with open("bluetooth_uuids.json") as f:
-        bluetooth_uuids = json.load(f)
-
-    service_uuid = bluetooth_uuids["service_uuid"]
-    characteristics = bluetooth_uuids["characteristics"]
-    bluetooth_service = BluetoothService(service_uuid, characteristics, bluetooth_mac_addr)
-    bluetooth_service.run()
+            self.stop_ble_service()
+            if self.loop.is_running():
+                self.loop.quit()
 
 
 if __name__ == '__main__':
-
-    # print("Starting BLE GATT Provisioning Server...")
-    # app.publish()
-
-    if NetworkManager.check_online_status():
-        current_ssid = NetworkManager.get_current_wifi_ssid()
-        print(f"Already connected to {current_ssid}")
-    else:
-
-        available_profiles = NetworkManager.get_connectable_profiles()
-        num_profiles = len(available_profiles)
-        if num_profiles > 0:
-            for profile in available_profiles:
-                if NetworkManager.connect_existing_profile(profile):
-                    if NetworkManager.check_online_status():
-                        print(f"Connected to existing profile {profile} and network connection verified.")
-                        break
-                else:
-                    num_profiles -= 1
-
-        if num_profiles == 0:
-            print("No known saved profiles are currently in range.")
-            execute_bluetooth_service()
-
+    bluetooth_service = BluetoothService()
+    bluetooth_service.run()
