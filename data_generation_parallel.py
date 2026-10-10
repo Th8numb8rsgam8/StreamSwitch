@@ -65,7 +65,7 @@ class ParallelFrameGenerator:
 
         self._TRANSITION_SHIFT = tf.constant([0.05, 1], dtype=tf.float32)
         self._MAX_AGE_IN_SEQ = tf.constant(0.2, dtype=tf.float32)
-        self._CLASS_PROBABILITIES = tf.math.log([[0.35, 0.35, 0.30]])
+        self._CLASS_PROBABILITIES = tf.math.log([[0.30, 0.30, 0.40]])
 
     def get_frame(self, video_path):
 
@@ -238,7 +238,7 @@ class ParallelFrameGenerator:
                     transition_frame = tf.gather(transitions, random_transition_idx)
 
                 shift_scale = tf.random.uniform(shape=[], minval=self._TRANSITION_SHIFT[0], maxval=self._TRANSITION_SHIFT[1], dtype=tf.float32)
-                shift_from_transition = tf.cast(tf.math.floor(shift_scale * tf.cast(self._VIDEO_YAMNET_SEQUENCE, dtype=tf.float32)), dtype=tf.int32)
+                shift_from_transition = tf.cast(tf.math.floor(shift_scale * tf.cast(self._VIDEO_YAMNET_SEQUENCE, dtype=tf.float32) * self._VIDEO_FRAME_HOP), dtype=tf.int32)
                 greater_than_min = tf.greater_equal(transition_frame - shift_from_transition, min_video_idx)
                 less_than_max = tf.less_equal(transition_frame - shift_from_transition, max_video_idx)
                 if tf.logical_and(greater_than_min, less_than_max):

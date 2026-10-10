@@ -52,6 +52,7 @@ RUN pip install tensorflow_hub
 RUN pip install scikit-learn==1.8.0
 RUN pip install seaborn==0.13.2
 RUN pip install matplotlib==3.10.9
+RUN pip install tabulate
 RUN pip install --upgrade --force-reinstall cryptography pyOpenSSL
 
 # Install Python packages into Anaconda environment

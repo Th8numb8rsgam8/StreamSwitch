@@ -430,7 +430,7 @@ class YamnetEmbeddingExtractor(layers.Layer):
 @tf.keras.utils.register_keras_serializable(package="Custom")
 class LightweightTransformerEncoder(layers.Layer):
 
-    def __init__(self, embedding_dim=128, num_heads=4, ff_dim=128, rate=0.1, **kwargs):
+    def __init__(self, embedding_dim=128, num_heads=4, ff_dim=128, rate=0.3, **kwargs):
 
         super().__init__(**kwargs)
 

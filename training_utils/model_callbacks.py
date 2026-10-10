@@ -12,8 +12,8 @@ import pdb
 
 def create_checkpoint_callback(checkpoint_file_name):
 
-    # CHECKPOINT_DIR = Path(os.environ["SM_MODEL_DIR"]).parent.joinpath("checkpoints")
-    CHECKPOINT_DIR = Path(__file__).parent.parent.joinpath("checkpoints")
+    CHECKPOINT_DIR = Path(os.environ["SM_MODEL_DIR"]).parent.joinpath("checkpoints")
+    # CHECKPOINT_DIR = Path(__file__).parent.parent.joinpath("checkpoints")
     os.makedirs(CHECKPOINT_DIR, exist_ok=True)
 
     # Define the file pattern template
