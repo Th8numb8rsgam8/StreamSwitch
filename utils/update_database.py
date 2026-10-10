@@ -1,4 +1,5 @@
 import os, sys
+import random
 import shutil
 import cv2
 import json
@@ -21,6 +22,7 @@ video_hashes.pop()
 AUDIO_SAMPLE_RATE = 16000
 
 DATASET_GENERATION = 1
+filtered_hashes = []
 integer_dtype = 0
 for video_hash in video_hashes:
     metadata_file = training_data.joinpath(video_hash, "metadata.json")
@@ -47,17 +49,19 @@ for video_hash in video_hashes:
 
     with open(metadata_file, "r") as f:
         metadata = json.load(f)
+        if metadata["dataset_generation"] == 2:
+            filtered_hashes.append(video_hash)
         # metadata["audio_sample_rate"] = int(audio_sample_rate.stdout)
         # metadata["total_audio_frames"] = wav_audio.shape[0]
         # metadata["total_audio_frames_16khz"]  = resampled_audio.shape[0]
-        metadata["dataset_generation"] =  DATASET_GENERATION
-        if video_hash in validation_set:
-            metadata["set_type"] = "validation_set"
-        else:
-            metadata["set_type"] = "training_set"
+        # metadata["dataset_generation"] =  DATASET_GENERATION
+        # if video_hash in validation_set:
+        #     metadata["set_type"] = "validation_set"
+        # else:
+        #     metadata["set_type"] = "training_set"
     
-    with open(metadata_file, "w") as f:
-        json.dump(metadata, f, indent=4)
+    # with open(metadata_file, "w") as f:
+    #     json.dump(metadata, f, indent=4)
 
     # if image_frames.exists():
     #     shutil.rmtree(image_frames)
@@ -100,8 +104,48 @@ for video_hash in video_hashes:
     #     # print(f"{video_hash} AUDIO WAV FILE UPLOAD SUCCESS WITH SAMPLE RATE {int(audio_sample_rate.stdout)}!")
     #     print(f"{video_hash} AUDIO WAV FILE UPLOAD SUCCESS!")
 
+    # result = subprocess.run(f'aws s3 cp {metadata_file} s3://streamswitch-training-data/{video_hash}/metadata.json', shell=True)
+    # if result.returncode == 0:
+    #     print(f"{video_hash} METADATA FILE UPLOAD SUCCESS!")
+
+    # os.remove(base_path.joinpath("audio.wav"))
+
+random.shuffle(filtered_hashes)
+training_set = filtered_hashes[:124]
+validation_set = filtered_hashes[124:]
+
+for video_hash in training_set:
+    metadata_file = training_data.joinpath(video_hash, "metadata.json")
+
+    with open(metadata_file, "r") as f:
+        metadata = json.load(f)
+        metadata["set_type"] = "training_set"
+        # if video_hash in validation_set:
+        #     metadata["set_type"] = "validation_set"
+        # else:
+        #     metadata["set_type"] = "training_set"
+
+    with open(metadata_file, "w") as f:
+        json.dump(metadata, f, indent=4)
+
     result = subprocess.run(f'aws s3 cp {metadata_file} s3://streamswitch-training-data/{video_hash}/metadata.json', shell=True)
     if result.returncode == 0:
         print(f"{video_hash} METADATA FILE UPLOAD SUCCESS!")
 
-    # os.remove(base_path.joinpath("audio.wav"))
+for video_hash in validation_set:
+    metadata_file = training_data.joinpath(video_hash, "metadata.json")
+
+    with open(metadata_file, "r") as f:
+        metadata = json.load(f)
+        metadata["set_type"] = "validation_set"
+        # if video_hash in validation_set:
+        #     metadata["set_type"] = "validation_set"
+        # else:
+        #     metadata["set_type"] = "training_set"
+
+    with open(metadata_file, "w") as f:
+        json.dump(metadata, f, indent=4)
+
+    result = subprocess.run(f'aws s3 cp {metadata_file} s3://streamswitch-training-data/{video_hash}/metadata.json', shell=True)
+    if result.returncode == 0:
+        print(f"{video_hash} METADATA FILE UPLOAD SUCCESS!")

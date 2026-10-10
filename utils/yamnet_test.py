@@ -8,31 +8,31 @@ import tensorflow as tf
 import tensorflow_hub as hub
 # import matplotlib.pyplot as plt
 import csv
-import ai_edge_litert.interpreter as tflite
+# import ai_edge_litert.interpreter as tflite
 from yamnet_architecture import YAMNetArchitecture
 
 sys.path.append(str(Path(__file__).parent.parent.joinpath("yamnet_official")))
-from features import waveform_to_log_mel_spectrogram_patches, pad_waveform
+from features import waveform_to_log_mel_spectrogram_patches, pad_waveform, pad_waveform_free
 from params import Params
 
 import pdb
 
-yamnet_tflite_location = Path(__file__).parent.parent.joinpath("local_weights", "yamnet_tflite", "yamnet_tflite.tar.gz")
-with tempfile.TemporaryDirectory() as yamnet_extract_dir:
-    with tarfile.open(yamnet_tflite_location, "r:gz") as tar:
-        tar.extractall(path=yamnet_extract_dir)
-
-    yamnet_tflite = tflite.Interpreter(
-        model_path=str(Path(yamnet_extract_dir).joinpath("1.tflite")),
-        num_threads=4
-    )
-
-input_details = yamnet_tflite.get_input_details()
-waveform_input_idx = input_details[0]["index"]
-output_details = yamnet_tflite.get_output_details()
-scores_output_idx = output_details[0]["index"]
-embeddings_output_idx = output_details[1]["index"]
-spectrogram_output_idx = output_details[2]["index"]
+# yamnet_tflite_location = Path(__file__).parent.parent.joinpath("local_weights", "yamnet_tflite", "yamnet_tflite.tar.gz")
+# with tempfile.TemporaryDirectory() as yamnet_extract_dir:
+#     with tarfile.open(yamnet_tflite_location, "r:gz") as tar:
+#         tar.extractall(path=yamnet_extract_dir)
+# 
+#     yamnet_tflite = tflite.Interpreter(
+#         model_path=str(Path(yamnet_extract_dir).joinpath("1.tflite")),
+#         num_threads=4
+#     )
+# 
+# input_details = yamnet_tflite.get_input_details()
+# waveform_input_idx = input_details[0]["index"]
+# output_details = yamnet_tflite.get_output_details()
+# scores_output_idx = output_details[0]["index"]
+# embeddings_output_idx = output_details[1]["index"]
+# spectrogram_output_idx = output_details[2]["index"]
     
 # Find the name of the class with the top score when mean-aggregated across frames.
 def class_names_from_csv(class_map_csv_text):
@@ -120,11 +120,11 @@ Params.tflite_compatible = True
 waveform_padded = pad_waveform(audio[:15360], Params)
 log_mel_spectrogram, features = waveform_to_log_mel_spectrogram_patches(waveform_padded, Params)
 
-yamnet_tflite.resize_tensor_input(waveform_input_idx, [len(waveform_padded)], strict=True)
-yamnet_tflite.allocate_tensors()
-yamnet_tflite.set_tensor(waveform_input_idx, waveform_padded)
-yamnet_tflite.invoke()
-tflite_spectrogram = yamnet_tflite.get_tensor(spectrogram_output_idx)
+# yamnet_tflite.resize_tensor_input(waveform_input_idx, [len(waveform_padded)], strict=True)
+# yamnet_tflite.allocate_tensors()
+# yamnet_tflite.set_tensor(waveform_input_idx, waveform_padded)
+# yamnet_tflite.invoke()
+# tflite_spectrogram = yamnet_tflite.get_tensor(spectrogram_output_idx)
 pdb.set_trace()
 
 # Check intermediate layer outputs cleanly using functional Keras Model

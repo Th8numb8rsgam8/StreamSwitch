@@ -18,9 +18,9 @@ cli_parser.add_argument(
 
 cli_args = vars(cli_parser.parse_args())
 
-S3_BUCKET_NAME = "streamswitch-streams"
+S3_BUCKET_NAME = "streamswitch-training-data"
 
-result = subprocess.run(f'aws s3 cp s3://{S3_BUCKET_NAME}/{cli_args["video_hash"]} video.mp4', shell=True)
+result = subprocess.run(f'aws s3 cp s3://{S3_BUCKET_NAME}/{cli_args["video_hash"]}/video.mp4 video.mp4', shell=True)
 
 if result.returncode == 0:
     print(f'{cli_args["video_hash"]} RAW STREAM MP4 FILE DOWNLOAD SUCCESS!')

@@ -24,5 +24,7 @@
     "audio_sample_rate": 48000,
     "total_audio_frames": 14400512,
     "total_audio_frames_16khz": 4800171,
-    "instant_transitions": []
+    "instant_transitions": [],
+    "dataset_generation": 1,
+    "set_type": "training_set"
 }
