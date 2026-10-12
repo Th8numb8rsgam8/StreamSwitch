@@ -7,6 +7,7 @@ import subprocess
 import requests
 import jwt
 import threading
+from pathlib import Path
 from gi.repository import GLib
 from bluezero import localGATT, GATT, advertisement
 from network_manager import NetworkManager
@@ -25,6 +26,7 @@ store = ProvisioningStore()
 
 class HardwareRegistration:
     status_char = None
+    device_config_dir = "iot-device-config"
 
     @classmethod
     def status_notify_cb(cls, notifying, characteristic):
@@ -38,20 +40,15 @@ class HardwareRegistration:
 
         byte_values = list(new_status.encode('utf-8'))
         cls.status_char.set_value(byte_values)
-        print(f"[BLE] Emitted notification payload: {byte_values}")
     
     @classmethod
     def get_hardware_id(cls):
         try:
-            with open('/proc/cpuinfo', 'r') as f:
-                for line in f:
-                    if line.startswith('Serial'):
-                        return line.split(':')[1].strip()
-        except Exception:
-            pass
-
-        # Fallback to system UUID
-        return str(uuid.getnode())
+            with open('/sys/firmware/devicetree/base/serial-number', 'r') as f:
+                return f.read().strip("\x00").strip()
+        except Exception as e:
+            print(f"Error reading hardware ID: {e}")
+            return None
 
     @staticmethod
     def write_ssid(value, options):
@@ -96,6 +93,29 @@ class HardwareRegistration:
                 store.IS_PROVISIONING = True
                 thread = threading.Thread(target=cls._run_provisioning_flow, daemon=True)
                 thread.start()
+
+    @classmethod
+    def save_device_config(cls, response_data):
+        
+        # sudo mkdir -p /etc/iot-device-config
+        # sudo chown -R $USER:$USEr /etc/iot-device-config
+        # chmod 700 /etc/my-iot-device
+
+        config_path = Path(os.path.join("/etc", cls.device_config_dir))
+        data = response_data.json()
+
+        # config_payload = {
+        #     "brokerUrl": mqtt_data["brokerUrl"],
+        #     "username": data["mqtt"]["username"],
+        #     "password": data["mqtt"]["password"],
+        #     "topics": data["mqtt"]["topics"]
+        # }
+
+        with open(config_path.joinpath("mqtt_config.json"), "w") as f:
+            json.dump(data["mqtt"], f, indent=4)
+
+        os.chmod(config_path.joinpath("mqtt_config.json"), 0o600)
+        print("MQTT configuration saved securely.")
 
     @classmethod
     def _run_provisioning_flow(cls):
@@ -152,6 +172,7 @@ class HardwareRegistration:
             if response.status_code in (200, 201):
                 print("[Provisioner] Hardware registration successful!")
                 cls.update_status("SUCCESS")
+                cls.save_device_config(response)
             else:
                 print(f"[Provisioner] Backend rejected registration: {response.status_code} {response.text}")
                 cls.update_status(f"ERROR_BACKEND_{response.status_code}")
