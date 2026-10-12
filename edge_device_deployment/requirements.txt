@@ -11,6 +11,7 @@ nuitka==4.2.1
 numpy==2.2.6
 opencv-python-headless==4.12.0.88
 packaging==26.3
+paho-mqtt==2.1.0
 protobuf==7.36.1
 pyaudio==0.2.14
 pycairo==1.29.1
