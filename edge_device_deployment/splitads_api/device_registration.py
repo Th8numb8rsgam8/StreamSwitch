@@ -11,6 +11,7 @@ from pathlib import Path
 from gi.repository import GLib
 from bluezero import localGATT, GATT, advertisement
 from network_manager import NetworkManager
+from tls_credentials_manager import mTLSCredentialsManager
 
 import pdb
 
@@ -26,7 +27,7 @@ store = ProvisioningStore()
 
 class HardwareRegistration:
     status_char = None
-    device_config_dir = "iot-device-config"
+    certs_dir = Path("certs").resolve()
 
     @classmethod
     def status_notify_cb(cls, notifying, characteristic):
@@ -54,16 +55,12 @@ class HardwareRegistration:
     def write_ssid(value, options):
         store.SSID = bytes(value).decode('utf-8').strip()
         print(f"[BLE] Received SSID: {store.SSID}")
-        # HardwareRegistration.check_and_trigger()
-        # HardwareRegistration.attempt_provisioning()
         HardwareRegistration.check_and_start_provisioning()
 
     @staticmethod
     def write_password(value, options):
         store.PASSWORD = bytes(value).decode('utf-8').strip()
         print(f"[BLE] Received Wi-Fi Password: {store.PASSWORD}")
-        # HardwareRegistration.check_and_trigger()
-        # HardwareRegistration.attempt_provisioning()
         HardwareRegistration.check_and_start_provisioning()
 
     @staticmethod
@@ -74,13 +71,10 @@ class HardwareRegistration:
             store.JWT_COMPLETE = True
             print("RECEIVED JWT EOF")
             HardwareRegistration.check_and_start_provisioning()
-            # HardwareRegistration.check_and_trigger()
-            # HardwareRegistration.attempt_provisioning()
             return
 
         store.JWT += chunk
         print(f"[BLE] Received JWT chunk (total length: {len(store.JWT)})")
-        # HardwareRegistration.attempt_provisioning()
 
     @staticmethod
     def read_status(options):
@@ -95,27 +89,19 @@ class HardwareRegistration:
                 thread.start()
 
     @classmethod
-    def save_device_config(cls, response_data):
+    def save_client_certificate(cls, response_data):
         
-        # sudo mkdir -p /etc/iot-device-config
-        # sudo chown -R $USER:$USEr /etc/iot-device-config
-        # chmod 700 /etc/my-iot-device
-
-        config_path = Path(os.path.join("/etc", cls.device_config_dir))
         data = response_data.json()
+        pdb.set_trace()
 
-        # config_payload = {
-        #     "brokerUrl": mqtt_data["brokerUrl"],
-        #     "username": data["mqtt"]["username"],
-        #     "password": data["mqtt"]["password"],
-        #     "topics": data["mqtt"]["topics"]
-        # }
+        if data.get("signed_certificate"):
+            cert_path = cls.certs_dir.joinpath("client.crt")
 
-        with open(config_path.joinpath("mqtt_config.json"), "w") as f:
-            json.dump(data["mqtt"], f, indent=4)
+            with open(cert_path, "w") as f:
+                f.write(data["signed_certificate"])
 
-        os.chmod(config_path.joinpath("mqtt_config.json"), 0o600)
-        print("MQTT configuration saved securely.")
+            os.chmod(cert_path, 0o600)
+            print("Signed Client TLS certificate saved securely.")
 
     @classmethod
     def _run_provisioning_flow(cls):
@@ -147,39 +133,46 @@ class HardwareRegistration:
             else:
                 cls.update_status("ERROR_NO_INTERNET")
 
-        print("[Provisioner] Internet access is established!")
+            print("[Provisioner] Internet access is established!")
 
-        cls.update_status("REGISTERING_BACKEND")
-        hardware_id = cls.get_hardware_id()
+            cls.update_status("REGISTERING_BACKEND")
+            hardware_id = cls.get_hardware_id()
 
-        headers = {
-            "Authorization": f"Bearer {store.JWT}",
-            "Content-Type": "application/json"
-        }
+            credentials_mgr = mTLSCredentialsManager(cls.certs_dir)
+            csr_pem = credentials_mgr.check_and_renew_certificate()
 
-        payload = {
-            "hardware_id": hardware_id,
-        }
+            headers = {
+                "Authorization": f"Bearer {store.JWT}",
+                "Content-Type": "application/json"
+            }
 
-        print(f"[Provisioner] Sending HTTPS POST to {backend_url} with Hardware ID: {hardware_id}")
-        try:
-            response = requests.post(
-                backend_url,
-                json=payload, 
-                headers=headers, 
-                timeout=10
-            )
-            if response.status_code in (200, 201):
-                print("[Provisioner] Hardware registration successful!")
-                cls.update_status("SUCCESS")
-                cls.save_device_config(response)
-            else:
-                print(f"[Provisioner] Backend rejected registration: {response.status_code} {response.text}")
-                cls.update_status(f"ERROR_BACKEND_{response.status_code}")
-        except Exception as e:
-            print(f"[Provisioner] HTTPS request error: {e}")
-            cls.update_status("ERROR_HTTP_FAILED")
-        finally:
+            payload = {
+                "hardware_id": hardware_id,
+                "csr": csr_pem.decode('utf-8') if csr_pem else "certificate_healthy"
+            }
+
+            print(f"[Provisioner] Sending HTTPS POST to {backend_url}.")
+            try:
+                response = requests.post(
+                    backend_url,
+                    json=payload, 
+                    headers=headers, 
+                    timeout=10
+                )
+                if response.status_code in (200, 201):
+                    print("[Provisioner] Hardware registration successful!")
+                    cls.update_status("SUCCESS")
+                    cls.save_client_certificate(response)
+                else:
+                    print(f"[Provisioner] Backend rejected registration: {response.status_code} {response.text}")
+                    cls.update_status(f"ERROR_BACKEND_{response.status_code}")
+            except Exception as e:
+                print(f"[Provisioner] HTTPS request error: {e}")
+                cls.update_status("ERROR_HTTP_FAILED")
+            finally:
+                store.IS_PROVISIONING = False
+        else: # Wifi connection not established
+            cls.update_status("ERROR_WIFI_CONNECTION_FAILED")
             store.IS_PROVISIONING = False
 
 

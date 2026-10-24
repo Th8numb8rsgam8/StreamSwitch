@@ -1,0 +1,5 @@
+{
+	"STREAMSWITCH_ON": ["sudo", "systemctl", "start", "streamswitch.service"],
+	"STREAMSWITCH_OFF": ["sudo", "systemctl", "stop", "streamswitch.service"],
+	"REBOOT": ["sudo", "reboot"]
+}
