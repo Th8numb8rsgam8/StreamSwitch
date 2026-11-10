@@ -35,7 +35,7 @@ class mTLSCredentialsManager:
             with open(key_path, "rb") as f:
                 self._private_key = load_pem_private_key(f.read(), password=None)
 
-    def _generate_device_csr(self):
+    def generate_device_csr(self):
 
         with open('/sys/firmware/devicetree/base/serial-number', 'r') as f:
             hardware_id = f.read().strip("\x00").strip()
@@ -52,10 +52,6 @@ class mTLSCredentialsManager:
         )).sign(self._private_key, hashes.SHA256())
 
         csr_pem = csr.public_bytes(serialization.Encoding.PEM)
-        # with open(self._certs_dir.joinpath("client.csr"), "wb") as f:
-        #     f.write(csr_pem)
-
-        # print("Success: Generated client.csr natively!")
         return csr_pem
 
     def check_and_renew_certificate(self, window_days=7):
@@ -63,7 +59,7 @@ class mTLSCredentialsManager:
         cert_path = self._certs_dir.joinpath("client.crt")
         if not cert_path.exists():
             print("No certificate found. Triggering first-time bootstrap...")
-            csr_pem = self._generate_device_csr()
+            csr_pem = self.generate_device_csr()
             return csr_pem
 
         with open(cert_path, "rb") as f:
@@ -92,8 +88,23 @@ class mTLSCredentialsManager:
         else:
             print("Certificate is healthy. No action needed.")
             return None
+    
+    def retrieve_device_id(self):
+
+        cert_path = self._certs_dir.joinpath("client.crt")
+        with open(cert_path, "rb") as f:
+            cert_data = f.read()
+
+        certificate = x509.load_pem_x509_certificate(cert_data)
+        for attribute in certificate.subject:
+            if attribute.oid == x509.NameOID.COMMON_NAME:
+                return attribute.value
+
+        return None
 
 if __name__ == "__main__":
     certs_dir = Path("certs").resolve()
     credentials_mgr = mTLSCredentialsManager(certs_dir)
-    csr_pem = credentials_mgr.check_and_renew_certificate()
+    # csr_pem = credentials_mgr.check_and_renew_certificate()
+    device_id = credentials_mgr.retrieve_device_id()
+    pdb.set_trace()

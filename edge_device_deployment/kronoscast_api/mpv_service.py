@@ -11,15 +11,18 @@ class MPVService:
 
     def __init__(self):
 
-        self._base_url = "https://192.168.1.158:8443/api/stream/playlist"
+        self._NODE_HOSTNAME = "nodejs"
+        self._NODE_PORT = 3000
+
+        # self._base_url = "https://192.168.1.158:8443/api/stream/playlist"
+        self._base_url = f"http://{self._NODE_HOSTNAME}:{self._NODE_PORT}/iot/api/v1/stream/playlist"
         self._video_cache_dir = Path(os.environ["HOME"]).joinpath("video_cache")
-        self._certs_dir = Path("certs").resolve()
+        # self._certs_dir = Path("certs").resolve()
         os.makedirs(self._video_cache_dir, exist_ok=True)
         self._max_storage_bytes = 10 * 1024 ** 3
 
         connected_hdmi_outputs = self._get_connected_hdmi_outputs()
-        self._player = self._initialize_mpv_player(connected_hdmi_outputs[1])
-        pdb.set_trace()
+        self._player = self._initialize_mpv_player(connected_hdmi_outputs[0])
 
     def _get_connected_hdmi_outputs(self):
         """
@@ -67,6 +70,13 @@ class MPVService:
             "gpu_context": "drm",
             "gpu_api": "opengl",
             "opengl_es": "yes",
+
+            # --- RAM Reduction Tweaks ---
+            "opengl-pbo": "no",
+            "scaler-resizes-only": "yes",
+            "sws-scaler": "fast-bilinear",
+            "hr-seek-framedrop": "yes",
+
             "ao": "alsa",
             "audio_device": "alsa/hdmi:CARD=vc4hdmi1,DEV=0",
             "audio_exclusive": "yes",
@@ -75,24 +85,16 @@ class MPVService:
             "osd_bar": False,
             "keep_open": True,
             "pause": True,
-            "loop_playlist": "inf",
+            "loop-playlist": "inf",
+            "audio-delay": .25,
 
             "cache": "yes",
-            "demuxer-max-bytes": "24MiB", # Limits total forward stream cache buffer
-            "demuxer-max-back-bytes": "4MiB", # Restricts retained memory behind current playback position
-            "stream-buffer-size": "64KiB" # Reduces I/O block buffer size for incoming HTTP chunks
+            "demuxer-max-bytes": "8MiB", # Limits total forward stream cache buffer
+            "demuxer-max-back-bytes": "2MiB", # Restricts retained memory behind current playback position
+            "stream-buffer-size": "32KiB" # Reduces I/O block buffer size for incoming HTTP chunks
         }
 
         player = mpv.MPV(**mpv_opts)
-        # player['loop-playlist'] = 'inf'
-
-        # player.play(playlist_data[0]["url"])
-        # for item in playlist_data:
-            # player.command('loadfile', item["url"], 'append')
-
-        # player["audio-delay"] = .25
-        # player.playlist_pos = 1
-        # print("Playlist successfully initialized and running on DRM overlay")
 
         @player.property_observer('path')
         def track_playback(_name, value):
@@ -105,13 +107,12 @@ class MPVService:
 
         response = requests.get(
             self._base_url,
-            cert=(
-                self._certs_dir.joinpath("client.crt"), 
-                self._certs_dir.joinpath("client.key")
-            ),
-            verify=self._certs_dir.joinpath("ca.crt"),
+            # cert=(
+            #     self._certs_dir.joinpath("client.crt"), 
+            #     self._certs_dir.joinpath("client.key")
+            # ),
+            # verify=self._certs_dir.joinpath("ca.crt"),
         )
-        pdb.set_trace()
         if response.status_code == 200:
             playlist_data = response.json()
             return playlist_data
@@ -166,16 +167,20 @@ class MPVService:
 
         if not self._player.playlist:
             for i, filepath in enumerate(local_files):
-                self._player.playlist_append(filepath)
+                self._player.playlist_append(str(filepath))
             return
         
         # Check what's already in mpv's playlist and append newly downloaded files
         existing_paths = [item['filename'] for item in self._player.playlist]
         for filepath in local_files:
-            if filepath not in existing_paths:
+            if str(filepath) not in existing_paths:
                 print(f"[Player] Dynamically appending new local file to active loop: {filepath.name}")
                 # self._player.loadfile(filepath, 'append')
-                self._player.playlist_append(filepath)
+                self._player.playlist_append(str(filepath))
+
+    @property
+    def player(self):
+        return self._player
 
     def sync_worker(self):
 
@@ -185,12 +190,13 @@ class MPVService:
             if playlist:
 
                 active_files = []
-                current_playing_path = self_player.path if hasattr(self._player, 'path') else None
+                current_playing_path = self._player.path if hasattr(self._player, 'path') else None
 
                 for item in playlist:
-                    filepath = self._video_cache_dir.joinpath(f'{item["id"]}.mp4')
-                    temp_filepath = self._video_cache_dir.joinpath(f'{item["id"]}.tmp')
-                    file_size_bytes = item['size'] * 1024 * 1024
+                    video_id = item["id"]
+                    filepath = self._video_cache_dir.joinpath(f'{video_id}.mp4')
+                    temp_filepath = self._video_cache_dir.joinpath(f'{video_id}.tmp')
+                    file_size_bytes = item['size_bytes']
 
                     # Already cached
                     if filepath.exists():
@@ -207,7 +213,7 @@ class MPVService:
                             break
 
                     if not can_download:
-                        print(f"[Skip] Skipjping download of {filepath.name} due to storage constraints")
+                        print(f"[Skip] Skipping download of {filepath.name} due to storage constraints")
                         continue
 
                     print(f"[Sync Worker] Downloading new asset: {filepath.name}")
@@ -235,9 +241,17 @@ class MPVService:
 if __name__ == "__main__":
 
     mpv_service = MPVService()
-    mpv_service.sync_worker()
-    # sync_thread = threading.Thread(target=MPVService.sync_worker, daemon=True)
-    # sync_thread.start()
+    # mpv_service.sync_worker()
+    sync_thread = threading.Thread(target=mpv_service.sync_worker, daemon=True)
+    sync_thread.start()
+
+    print ("[Player] Waiting for initial files to sync and load...")
+    while not mpv_service.player.playlist:
+        time.sleep(0.5)
+
+    print("[Player] Files loaded. Unpausing player to begin playback.")
+    mpv_service.player.playlist_pos = 0
+    mpv_service.player.pause = False
 
     try:
         while True:
@@ -246,3 +260,11 @@ if __name__ == "__main__":
         print("[Player] Shutting down...")
         mpv_service.terminate_player()
 
+# def send_mpv_command(command):
+#     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+#     sock.connect("/tmp/mpv-socket")
+#     message = json.dumps({"command": command}) + "\n"
+#     sock.sendall(message.encode('utf-8'))
+#     sock.close()
+
+# send_mpv_command(["set_property", "pause", True])

@@ -11,7 +11,7 @@ from pathlib import Path
 from gi.repository import GLib
 from bluezero import localGATT, GATT, advertisement
 from network_manager import NetworkManager
-from tls_credentials_manager import mTLSCredentialsManager
+# from tls_credentials_manager import mTLSCredentialsManager
 
 import pdb
 
@@ -26,6 +26,7 @@ class ProvisioningStore:
 store = ProvisioningStore()
 
 class HardwareRegistration:
+
     status_char = None
     certs_dir = Path("certs").resolve()
 
@@ -42,6 +43,15 @@ class HardwareRegistration:
         byte_values = list(new_status.encode('utf-8'))
         cls.status_char.set_value(byte_values)
     
+    @classmethod
+    def get_hostname(cls):
+        try:
+            with open('/etc/hostname', 'r') as f:
+                return f.read().strip()
+        except Exception as e:
+            print(f"Error reading hostname: {e}")
+            return None
+
     @classmethod
     def get_hardware_id(cls):
         try:
@@ -92,16 +102,32 @@ class HardwareRegistration:
     def save_client_certificate(cls, response_data):
         
         data = response_data.json()
-        pdb.set_trace()
+        cert_path = cls.certs_dir.joinpath("client.crt")
+        with open(cert_path, "w") as f:
+            f.write(data["signed_certificate"])
 
-        if data.get("signed_certificate"):
-            cert_path = cls.certs_dir.joinpath("client.crt")
+        os.chmod(cert_path, 0o600)
+        print("Signed Client TLS certificate saved securely.")
 
-            with open(cert_path, "w") as f:
-                f.write(data["signed_certificate"])
+    @classmethod
+    def connect_to_private_network(cls, response_data):
 
-            os.chmod(cert_path, 0o600)
-            print("Signed Client TLS certificate saved securely.")
+        data = response_data.json()
+        result = subprocess.run([
+            "sudo",
+            "tailscale",
+            "up",
+            "--login-server",
+            data["login_server"],
+            "--authkey",
+            data["preauth_key"],
+            "--hostname",
+            f"{cls.get_hostname()}-{cls.get_hardware_id()}"
+        ])
+        if result.returncode == 0:
+            print(f'Successfully connected to data["login_server"] private network')
+        else:
+            print(f'Failed to connect to data["login_server"] private network')
 
     @classmethod
     def _run_provisioning_flow(cls):
@@ -121,25 +147,26 @@ class HardwareRegistration:
             store.IS_PROVISIONING = False
             return
 
-        cls.update_status("CONNECTING_WIFI")
+        cls.update_status("CONNECTING_DEVICE_TO_WIFI")
         print(f"[Provisioner] Atempting connection to Wi-Fi SSID: {store.SSID}...")
-
         success = NetworkManager.connect_new_wifi_securely(store.SSID, store.PASSWORD)
         if success:
-            time.sleep(5)
-            cls.update_status("VERIFYING_NETWORK")
+            time.sleep(5) # wait for connection before checking
+            cls.update_status("VERIFYING_CONNECTION")
             if NetworkManager.check_online_status():
+                cls.update_status("DEVICE_ONLINE")
                 print("Network connection verified")
             else:
-                cls.update_status("ERROR_NO_INTERNET")
+                cls.update_status("ERROR_WIFI_CONNECTION_FAILED")
+                NetworkManager.delete_connection(store.SSID)
+                store.IS_PROVISIONING = False
+                return
 
             print("[Provisioner] Internet access is established!")
-
-            cls.update_status("REGISTERING_BACKEND")
             hardware_id = cls.get_hardware_id()
 
-            credentials_mgr = mTLSCredentialsManager(cls.certs_dir)
-            csr_pem = credentials_mgr.check_and_renew_certificate()
+            # credentials_mgr = mTLSCredentialsManager(cls.certs_dir)
+            # csr_pem = credentials_mgr.generate_device_csr()
 
             headers = {
                 "Authorization": f"Bearer {store.JWT}",
@@ -148,9 +175,10 @@ class HardwareRegistration:
 
             payload = {
                 "hardware_id": hardware_id,
-                "csr": csr_pem.decode('utf-8') if csr_pem else "certificate_healthy"
+                # "csr": csr_pem.decode('utf-8')
             }
 
+            cls.update_status("REGISTERING_DEVICE_WITH_BACKEND")
             print(f"[Provisioner] Sending HTTPS POST to {backend_url}.")
             try:
                 response = requests.post(
@@ -163,17 +191,17 @@ class HardwareRegistration:
                     print("[Provisioner] Hardware registration successful!")
                     cls.update_status("SUCCESS")
                     cls.save_client_certificate(response)
+                    cls.connect_to_private_network(response)
                 else:
                     print(f"[Provisioner] Backend rejected registration: {response.status_code} {response.text}")
-                    cls.update_status(f"ERROR_BACKEND_{response.status_code}")
+                    cls.update_status(f"ERROR_BACKEND_{response.text}")
+                    NetworkManager.delete_connection(store.SSID)
             except Exception as e:
                 print(f"[Provisioner] HTTPS request error: {e}")
                 cls.update_status("ERROR_HTTP_FAILED")
+                NetworkManager.delete_connection(store.SSID)
             finally:
                 store.IS_PROVISIONING = False
-        else: # Wifi connection not established
-            cls.update_status("ERROR_WIFI_CONNECTION_FAILED")
-            store.IS_PROVISIONING = False
 
 
 class BluetoothService:
@@ -279,7 +307,7 @@ class BluetoothService:
             print(f"Already connected to {current_ssid}")
             if self._is_ble_active:
                 self.stop_ble_service()
-        else:
+        else: # device is offline
             available_profiles = NetworkManager.get_connectable_profiles()
             num_profiles = len(available_profiles)
             if num_profiles > 0:
@@ -303,9 +331,7 @@ class BluetoothService:
     def run(self):
 
         self.check_network_connectivity()
-
         GLib.timeout_add_seconds(self._check_interval, self.check_network_connectivity)
-
         self.loop = GLib.MainLoop()
         try:
             self.loop.run()

@@ -112,6 +112,22 @@ class NetworkManager:
         except subprocess.CalledProcessError as e:
             print(f"Warning while managing profiles: {e.stderr.strip() if e.stderr else ''}")
         return False
+
+    @classmethod
+    def delete_connection(cls, profile_name):
+    
+        try:
+            result = subprocess.run(
+                ["sudo", "nmcli", "connection", "delete", "id", profile_name],
+                capture_output=True,
+                check=True
+            )
+            if result.returncode == 0:
+                print(f"Disconnected from '{profile_name}'.")
+                return True
+        except subprocess.CalledProcessError as e:
+            print(f"Warning while managing profiles: {e.stderr.strip() if e.stderr else ''}")
+        return False
     
     @classmethod
     def connect_new_wifi_securely(cls, ssid, password):

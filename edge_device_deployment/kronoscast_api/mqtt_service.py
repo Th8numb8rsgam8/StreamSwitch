@@ -1,130 +1,167 @@
 import os
+import sys
+import json
+import time
+# import ssl
 import subprocess
 import uuid
 from pathlib import Path
-import time
-import json
+# import certifi
 import requests
-import urllib.parse as urlparse
+# import urllib.parse as urlparse
 import paho.mqtt.client as mqtt
 
 import pdb
 
-certs_dir = Path(os.getcwd()).joinpath("certs")
-CLIENT_CRT = certs_dir.joinpath("client.crt")
-CLIENT_KEY = certs_dir.joinpath("client.key")
-CRT_PATH = certs_dir.joinpath("ca.crt")
+class MQTTService:
 
-# config_path = Path(os.path.join("/etc", "iot-device-config", "mqtt_config.json"))
-# with open(config_path, "r") as f:
-#     mqtt_data = json.load(f)
+    def __init__(self):
 
-# with open(os.path.join(os.getcwd(), "utils", "mqtt_commands.json"), "r") as f:
-#     mqtt_commands = json.load(f)
+        # domain = "192.168.1.158"
+        self._NODE_HOSTNAME = "nodejs"
+        self._NODE_PORT = 3000
+        self._MOSQUITTO_HOSTNAME = "mosquitto-broker"
+        self._MOSQUITTO_BROKER_PORT = 1883
 
-# BROKER_URL = urlparse.urlparse(mqtt_data["brokerUrl"])
+        with open("mqtt_commands.json") as f:
+            self._mqtt_commands = json.load(f)
 
-# USERNAME = mqtt_data["username"]
-# PASSWORD = mqtt_data["password"]
+        self._initialize_mqtt_client()
 
-# TOPIC_SUBSCRIBE = mqtt_data["topics"]["commands"]
-# TOPIC_PUBLISH = mqtt_data["topics"]["status"]
-# TOPIC_TELEMETRY = mqtt_data["topics"]["telemetry"]
+    def _retrieve_mqtt_topics(self):
 
-def on_connect(client, userdata, flags, rc, properties=None):
-    if rc == 0:
-        print("Connected successfully to Mosquitto broker!")
+        try:
+            response = requests.post(
+                f"http://{self._NODE_HOSTNAME}:{self._NODE_PORT}/iot/api/v1/devices/mqtt-request",
+                # cert=(CLIENT_CRT, CLIENT_KEY),
+                # verify=CRT_PATH,
+                json={"hardware_id": self._get_hardware_id()},
+                timeout=10
+            )
 
-        client.subscribe(TOPIC_SUBSCRIBE, qos=1)
-        print(f"Subscribed to topic: {TOPIC_SUBSCRIBE}")
-    else:
-        print(f"Failed to connect, return code {rc}")
+            if response.status_code == 200:
+                data = response.json()
+                self._TOPIC_SUBSCRIBE = data["mqtt"]["topics"]["commands"]
+                self._TOPIC_PUBLISH = data["mqtt"]["topics"]["status"]
+                self._TOPIC_TELEMETRY = data["mqtt"]["topics"]["telemetry"]
+                # BROKER_URL = urlparse.urlparse(data["mqtt"]["brokerUrl"])
+                return True
+        except requests.exceptions.ConnectionError as e:
+            print(str(e))
+            sys.exit(1)
+        return False
 
-def on_message(client, userdata, msg):
-    print(f"Received message on [{msg.topic}]: {msg.payload.decode()}")
+    def _initialize_mqtt_client(self):
 
-    command = json.loads(msg.payload.decode())
-    subprocess.run(mqtt_commands[command["command"]])
+        # Create MQTT client instance
+        client_id = f"edge_device_{uuid.uuid4().hex}"
+        self._client = mqtt.Client(
+            client_id=client_id, 
+            transport="tcp",
+            protocol=mqtt.MQTTv5,
+            callback_api_version=mqtt.CallbackAPIVersion.VERSION2
+        )
 
-def on_disconnect(client, userdata, flags, reason_code, properties=None):
-    if reason_code != 0:
-        print(f"Unexpected disconnection. Disconnected with result code: {reason_code}")
-    else:
-        print("Disconnected successfully!")
+        # client.tls_set(
+        #     # ca_certs=certs_dir.joinpath("ca.crt"),
+        #     ca_certs=certifi.where(),
+        #     certfile=certs_dir.joinpath("client.crt"),
+        #     keyfile=certs_dir.joinpath("client.key"),
+        #     tls_version=ssl.PROTOCOL_TLS_CLIENT,
+        #     cert_reqs=ssl.CERT_REQUIRED
+        # )
 
-response = requests.post(
-    "https://192.168.1.158:8443/api/v1/devices/mqtt-request",
-    cert=(CLIENT_CRT, CLIENT_KEY),
-    verify=CRT_PATH,
-    timeout=10
-)
+        try:
+            self._client.on_connect = self._on_connect
+            self._client.on_message = self._on_message
+            self._client.on_disconnect = self._on_disconnect
+            self._client.connect(
+                self._MOSQUITTO_HOSTNAME, 
+                self._MOSQUITTO_BROKER_PORT, 
+                keepalive=60)
+        except OSError as e:
+            print(str(e))
+            sys.exit(1)
 
-if response.status_code == 200:
-    data = response.json()
+    def _get_hardware_id(self):
+        try:
+            with open('/sys/firmware/devicetree/base/serial-number', 'r') as f:
+                return f.read().strip("\x00").strip()
+        except Exception as e:
+            print(f"Error reading hardware ID: {e}")
+            return None
 
-TOPIC_SUBSCRIBE = data["mqtt"]["topics"]["commands"]
-TOPIC_PUBLISH = data["mqtt"]["topics"]["status"]
-TOPIC_TELEMETRY = data["mqtt"]["topics"]["telemetry"]
-BROKER_URL = urlparse.urlparse(data["mqtt"]["brokerUrl"])
-
-# Create MQTT client instance
-client_id = f"edge_device_{uuid.uuid4().hex}"
-client = mqtt.Client(
-    client_id=client_id, 
-    transport="tcp",
-    protocol=mqtt.MQTTv5,
-    callback_api_version=mqtt.CallbackAPIVersion.VERSION2
-)
-
-client.tls_set(
-    ca_certs=certs_dir.joinpath("ca.crt"),
-    certfile=certs_dir.joinpath("client.crt"),
-    keyfile=certs_dir.joinpath("client.key")
-)
-
-client.tls_insecure_set(True)
-
-# client.username_pw_set(USERNAME, PASSWORD)
-
-client.on_connect = on_connect
-client.on_message = on_message
-client.on_disconnect = on_disconnect
-
-# client.ws_set_options(path="/")
-
-client.connect(BROKER_URL.hostname, BROKER_URL.port, keepalive=60)
-
-print(f"Connecting to {BROKER_URL.geturl()}...")
-client.loop_start()
-
-try:
-    counter = 0
-    while True:
-
-        payload = f'{{"status": "online"}}'
-        result = client.publish(TOPIC_PUBLISH, payload, qos=1)
-
-        if result.rc == mqtt.MQTT_ERR_SUCCESS:
-            print(f"Published to {TOPIC_PUBLISH}: {payload}")
+    def _on_connect(self, client, userdata, flags, rc, properties=None):
+        if rc == 0:
+            print("Connected successfully to Mosquitto broker!")
+            client.subscribe(self._TOPIC_SUBSCRIBE, qos=1)
+            print(f"Subscribed to topic: {self._TOPIC_SUBSCRIBE}")
         else:
-            print("Failed to publish message")
+            print(f"Failed to connect, return code {rc}")
 
-        telemetry_payload = {}
-        operating_temperature = subprocess.run(["cat", "/sys/class/thermal/thermal_zone0/temp"], capture_output=True, text=True)
-        if operating_temperature.returncode == 0:
-            telemetry_payload["Operating Temperature"] = operating_temperature.stdout.strip()
-
-        result = client.publish(TOPIC_TELEMETRY, json.dumps(telemetry_payload), qos=0, retain=True)
-        if result.rc == mqtt.MQTT_ERR_SUCCESS:
-            print(f"Published to {TOPIC_TELEMETRY}: {telemetry_payload}")
+    def _on_message(self, client, userdata, msg):
+        print(f"Received message on [{msg.topic}]: {msg.payload.decode()}")
+        command = json.loads(msg.payload.decode())
+        subprocess.run(mqtt_commands[command["command"]])
+    
+    def _on_disconnect(self, client, userdata, flags, reason_code, properties=None):
+        if reason_code != 0:
+            print(f"Unexpected disconnection. Disconnected with result code: {reason_code}")
         else:
-            print("Failed to publish message")
+            print("Disconnected successfully!")
 
-        counter += 1
-        time.sleep(10)
+    def run(self):
 
-except KeyboardInterrupt:
-    print("Stopping script...")
-    client.loop_stop()
-    client.disconnect()
-    print("Disconnected safely.")
+        success = self._retrieve_mqtt_topics()
+        if not success:
+            sys.exit(1)
+
+        self._client.loop_start()
+
+        try:
+            while True:
+                payload = f'{{"status": "online"}}'
+                result = self._client.publish(self._TOPIC_PUBLISH, payload, qos=0)
+
+                if result.rc == mqtt.MQTT_ERR_SUCCESS:
+                    print(f"Published to {self._TOPIC_PUBLISH}: {payload}")
+                else:
+                    print("Failed to publish message")
+
+                telemetry_payload = {}
+                operating_temperature = subprocess.run(
+                    ["cat", "/sys/class/thermal/thermal_zone0/temp"], 
+                    capture_output=True, 
+                    text=True)
+                if operating_temperature.returncode == 0:
+                    telemetry_payload["Operating Temperature"] = operating_temperature.stdout.strip()
+                streamswitch_status = subprocess.run(
+                    ["systemctl", "is-active", "streamswitch.service"], 
+                    capture_output=True, 
+                    text=True)
+                if streamswitch_status.returncode == 3:
+                    telemetry_payload["SSNano Service"] = "inactive"
+                else:
+                    telemetry_payload["SSNano Service"] = "active"
+
+                result = self._client.publish(
+                    self._TOPIC_TELEMETRY, 
+                    json.dumps(telemetry_payload), 
+                    qos=0, 
+                    retain=True)
+                if result.rc == mqtt.MQTT_ERR_SUCCESS:
+                    print(f"Published to {self._TOPIC_TELEMETRY}: {telemetry_payload}")
+                else:
+                    print("Failed to publish message")
+
+            time.sleep(10)
+
+        except KeyboardInterrupt:
+            print("Stopping script...")
+            self._client.loop_stop()
+            self._client.disconnect()
+            print("Disconnected safely.")
+
+if __name__ == "__main__":
+    mqtt_service = MQTTService()
+    mqtt_service.run()
