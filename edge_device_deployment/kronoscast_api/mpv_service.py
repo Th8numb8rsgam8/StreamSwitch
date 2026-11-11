@@ -1,11 +1,11 @@
 import os
 import time
-import requests
 import threading
+import socket
 from pathlib import Path
 import mpv
 
-import pdb
+# import pdb
 
 class MPVService:
 
@@ -21,8 +21,30 @@ class MPVService:
         os.makedirs(self._video_cache_dir, exist_ok=True)
         self._max_storage_bytes = 10 * 1024 ** 3
 
+        self._socket_path = "/tmp/kronos_mpv.sock"
+
         connected_hdmi_outputs = self._get_connected_hdmi_outputs()
         self._player = self._initialize_mpv_player(connected_hdmi_outputs[0])
+
+    def _send_track_update_via_socket(self, filename, path):
+
+        "Sends current rack playback state to MQTTService via Unix Domain Socket"
+        if not os.path.exists(self._socket_path):
+            return
+        
+        try:
+            client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            client.connect(self._socket_path)
+            payload = json.dumps({
+                "track": filename,
+                "path": path,
+                "status": "playing",
+                "timestamp": time.time()
+            })
+            client.sendall(payload.encode('utf-8'))
+            client.close()
+        except Exception:
+            pass
 
     def _get_connected_hdmi_outputs(self):
         """
@@ -78,7 +100,7 @@ class MPVService:
             "hr-seek-framedrop": "yes",
 
             "ao": "alsa",
-            "audio_device": "alsa/hdmi:CARD=vc4hdmi1,DEV=0",
+            "audio_device": "alsa/hdmi:CARD=vc4hdmi0,DEV=0",
             "audio_exclusive": "yes",
             "fullscreen": True,
             "osc": False,
@@ -89,6 +111,7 @@ class MPVService:
             "audio-delay": .25,
 
             "cache": "yes",
+            "cache-secs": 10,
             "demuxer-max-bytes": "8MiB", # Limits total forward stream cache buffer
             "demuxer-max-back-bytes": "2MiB", # Restricts retained memory behind current playback position
             "stream-buffer-size": "32KiB" # Reduces I/O block buffer size for incoming HTTP chunks
@@ -99,24 +122,31 @@ class MPVService:
         @player.property_observer('path')
         def track_playback(_name, value):
             if value:
+                filename = os.path.basename(value)
                 print(f"[Proof-of-Play] Rendering: {os.path.basename(value)}")
+                self._send_track_update_via_socket(filename, value)
 
         return player
 
     def _fetch_playlist_from_cloud(self):
 
-        response = requests.get(
-            self._base_url,
-            # cert=(
-            #     self._certs_dir.joinpath("client.crt"), 
-            #     self._certs_dir.joinpath("client.key")
-            # ),
-            # verify=self._certs_dir.joinpath("ca.crt"),
-        )
-        if response.status_code == 200:
-            playlist_data = response.json()
-            return playlist_data
-        else:
+        import requests
+        try:
+            response = requests.get(
+                self._base_url,
+                # cert=(
+                #     self._certs_dir.joinpath("client.crt"), 
+                #     self._certs_dir.joinpath("client.key")
+                # ),
+                # verify=self._certs_dir.joinpath("ca.crt"),
+            )
+            if response.status_code == 200:
+                playlist_data = response.json()
+                return playlist_data
+            else:
+                return None
+        except requests.exceptions.ConnectionError as e:
+            print(str(e))
             return None
 
     def _get_current_storage_usage(self):
@@ -184,11 +214,12 @@ class MPVService:
 
     def sync_worker(self):
 
+        interval = 10
         while True:
             print("[Sync Worker] Checking cloud for updates...")
             playlist = self._fetch_playlist_from_cloud()
             if playlist:
-
+                interval = 14400
                 active_files = []
                 current_playing_path = self._player.path if hasattr(self._player, 'path') else None
 
@@ -206,7 +237,7 @@ class MPVService:
                     can_download = True
                     while (self._get_current_storage_usage() + file_size_bytes) > self._max_storage_bytes:
                         success = self._evict_oldest_asset(exclude_filepaths=
-                            [current_playing_path] if current_playing_path else [])
+                            [Path(current_playing_path)] if current_playing_path else [])
                         if not success:
                             print(f'[Warning] Cannot fit {filepath.name}: 10GB limit hit and no files available to evict.')
                             can_download = False
@@ -216,6 +247,7 @@ class MPVService:
                         print(f"[Skip] Skipping download of {filepath.name} due to storage constraints")
                         continue
 
+                    import requests
                     print(f"[Sync Worker] Downloading new asset: {filepath.name}")
                     try:
                         response = requests.get(item['url'], stream=True, timeout=30)
@@ -232,7 +264,7 @@ class MPVService:
                         print(f"[Error] Network exception during download: {e}")
 
                 self._update_player_playlist(active_files)
-            time.sleep(14400)
+            time.sleep(interval)
 
     def terminate_player(self):
         self._player.terminate()

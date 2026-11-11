@@ -8,7 +8,7 @@ SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
 CURRENT_USER="$(whoami)"
 USER_HOME="$HOME"
 WORKING_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BINARY_PATH="${WORKING_DIR}/utils/mqtt_service.py"
+BINARY_PATH="${WORKING_DIR}/mqtt_service.bin"
 if [ ! -f "$BINARY_PATH" ]; then
 	echo "[Error] Binary file not found at : $BINARY_PATH"
 	echo "	Please build the Nuitka binary first."
@@ -29,9 +29,11 @@ Type=simple
 User=${CURRENT_USER}
 Group=${CURRENT_USER}
 WorkingDirectory=${WORKING_DIR}
-ExecStart=${WORKING_DIR}/.venv/bin/python3 ${BINARY_PATH}
+Environment="LD_PRELOAD=/usr/lib/aarch64-linux-gnu/libjemalloc.so.2"
+ExecStart=${BINARY_PATH}
 
 Restart=always
+RestartSec=15
 
 [Install]
 WantedBy=multi-user.target

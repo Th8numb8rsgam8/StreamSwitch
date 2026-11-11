@@ -4,16 +4,15 @@ import json
 import uuid
 import time
 import subprocess
-import requests
 import jwt
 import threading
-from pathlib import Path
+# from pathlib import Path
 from gi.repository import GLib
 from bluezero import localGATT, GATT, advertisement
 from network_manager import NetworkManager
 # from tls_credentials_manager import mTLSCredentialsManager
 
-import pdb
+# import pdb
 
 class ProvisioningStore:
     SSID = None
@@ -28,7 +27,7 @@ store = ProvisioningStore()
 class HardwareRegistration:
 
     status_char = None
-    certs_dir = Path("certs").resolve()
+    # certs_dir = Path("certs").resolve()
 
     @classmethod
     def status_notify_cb(cls, notifying, characteristic):
@@ -180,6 +179,7 @@ class HardwareRegistration:
 
             cls.update_status("REGISTERING_DEVICE_WITH_BACKEND")
             print(f"[Provisioner] Sending HTTPS POST to {backend_url}.")
+            import requests
             try:
                 response = requests.post(
                     backend_url,
@@ -190,7 +190,7 @@ class HardwareRegistration:
                 if response.status_code in (200, 201):
                     print("[Provisioner] Hardware registration successful!")
                     cls.update_status("SUCCESS")
-                    cls.save_client_certificate(response)
+                    # cls.save_client_certificate(response)
                     cls.connect_to_private_network(response)
                 else:
                     print(f"[Provisioner] Backend rejected registration: {response.status_code} {response.text}")

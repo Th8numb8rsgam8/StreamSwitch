@@ -5,13 +5,15 @@ import time
 # import ssl
 import subprocess
 import uuid
+import socket
+import threading
 from pathlib import Path
 # import certifi
-import requests
 # import urllib.parse as urlparse
 import paho.mqtt.client as mqtt
+from network_manager import NetworkManager
 
-import pdb
+# import pdb
 
 class MQTTService:
 
@@ -23,13 +25,57 @@ class MQTTService:
         self._MOSQUITTO_HOSTNAME = "mosquitto-broker"
         self._MOSQUITTO_BROKER_PORT = 1883
 
+        self._current_track = {"track": None, "status": "stopped"}
+        self._socket_path = "/tmp/kronos_mpv.sock"
+
         with open("mqtt_commands.json") as f:
             self._mqtt_commands = json.load(f)
 
-        self._initialize_mqtt_client()
+        self._start_ipc_listener()
+
+        is_online = NetworkManager.check_online_status()
+        if is_online:
+            is_registered = self._check_tailscale_status()
+            if is_registered:
+                subprocess.run(
+                    ["sudo", "systemctl", "stop", "device-registration.service"], 
+                    capture_output=True)
+                self._initialize_mqtt_client()
+            else:
+                print("Device is online but not registered")
+                sys.exit(0)
+        else:
+            subprocess.run(
+                ["sudo", "systemctl", "start", "device-registration.service"], 
+                capture_output=True)
+            sys.exit(0)
+
+    def _start_ipc_listener(self):
+        "Listend on a local Unix Domain Socket for track status updates from MPVService"
+        if os.path.exists(self._socket_path):
+            os.unlink(self._socket_path)
+
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        server.bind(self._socket_path)
+        server.listen(1)
+
+        def listen_loop():
+            while True:
+                try:
+                    conn, _ = server.accept()
+                    data = conn.recv(1024)
+                    if data:
+                        self._current_track = json.loads(data.decode('utf-8'))
+                        print(f"[IPC Sync] Current track updated: {self._current_track}")
+                    conn.close()
+                except Exception as e:
+                    print(f"IPC listener error: {e}")
+
+        threading.Thread(target=listen_loop, daemon=True).start()
 
     def _retrieve_mqtt_topics(self):
 
+        import requests
         try:
             response = requests.post(
                 f"http://{self._NODE_HOSTNAME}:{self._NODE_PORT}/iot/api/v1/devices/mqtt-request",
@@ -102,13 +148,50 @@ class MQTTService:
     def _on_message(self, client, userdata, msg):
         print(f"Received message on [{msg.topic}]: {msg.payload.decode()}")
         command = json.loads(msg.payload.decode())
-        subprocess.run(mqtt_commands[command["command"]])
+        subprocess.run(self._mqtt_commands[command["command"]])
     
     def _on_disconnect(self, client, userdata, flags, reason_code, properties=None):
         if reason_code != 0:
             print(f"Unexpected disconnection. Disconnected with result code: {reason_code}")
         else:
             print("Disconnected successfully!")
+
+    def _check_tailscale_status(self):
+        "Manages device registration service state based on Tailscale connection status"
+        try:
+            result = subprocess.run(
+                ["tailscale", "status", "--json"], 
+                capture_output=True, 
+                text=True)
+
+            # Daemon must be running
+            if result.returncode == 0:
+                data = json.loads(result.stdout)
+
+                # Daemon must be running
+                if data.get("BackendState", "") != "Running":
+                    return False
+
+                # Check for critical health/auth errors
+                health_warnings = data.get("Health", [])
+                logged_out_indicators = ["logged out", "login required", "stopped", "expired"]
+                for warning in health_warnings:
+                    if any(indicator in warning.lower() for indicator in logged_out_indicators):
+                        print(f"[Tailscale] Health warning detected: {warning}")
+                        return False
+
+                self_node = data.get("Self", {})
+                tailscale_ips = self_node.get("TailscaleIPs", [])
+                has_valid_ip = any(ip.startswith("100.") for ip in tailscale_ips)
+
+                if has_valid_ip:
+                    return True
+
+            return False
+        except Exception as e:
+            print(f"Tailscale check error: {e}")
+            return False
+
 
     def run(self):
 
@@ -120,41 +203,45 @@ class MQTTService:
 
         try:
             while True:
+
                 payload = f'{{"status": "online"}}'
                 result = self._client.publish(self._TOPIC_PUBLISH, payload, qos=0)
 
-                if result.rc == mqtt.MQTT_ERR_SUCCESS:
-                    print(f"Published to {self._TOPIC_PUBLISH}: {payload}")
-                else:
-                    print("Failed to publish message")
+                # if result.rc == mqtt.MQTT_ERR_SUCCESS:
+                #     print(f"Published to {self._TOPIC_PUBLISH}: {payload}")
+                # else:
+                #     print("Failed to publish message")
 
-                telemetry_payload = {}
+                telemetry_payload = {
+                    "Current Track": self._current_track
+                }
+
                 operating_temperature = subprocess.run(
                     ["cat", "/sys/class/thermal/thermal_zone0/temp"], 
                     capture_output=True, 
                     text=True)
                 if operating_temperature.returncode == 0:
                     telemetry_payload["Operating Temperature"] = operating_temperature.stdout.strip()
+
                 streamswitch_status = subprocess.run(
                     ["systemctl", "is-active", "streamswitch.service"], 
                     capture_output=True, 
                     text=True)
-                if streamswitch_status.returncode == 3:
-                    telemetry_payload["SSNano Service"] = "inactive"
-                else:
-                    telemetry_payload["SSNano Service"] = "active"
+
+                telemetry_payload["SSNano Service"] = "inactive" if streamswitch_status.returncode == 3 else "active"
 
                 result = self._client.publish(
                     self._TOPIC_TELEMETRY, 
                     json.dumps(telemetry_payload), 
                     qos=0, 
                     retain=True)
+
                 if result.rc == mqtt.MQTT_ERR_SUCCESS:
                     print(f"Published to {self._TOPIC_TELEMETRY}: {telemetry_payload}")
                 else:
                     print("Failed to publish message")
 
-            time.sleep(10)
+                time.sleep(10)
 
         except KeyboardInterrupt:
             print("Stopping script...")

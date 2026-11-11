@@ -8,3 +8,4 @@ training_data/**
 !training_data/023d93ac-cbe0-47aa-a91c-06b3d8889e2c/labels.npy
 __pycache__/
 *.png
+*.bin
