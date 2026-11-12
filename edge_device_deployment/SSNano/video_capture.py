@@ -93,30 +93,37 @@ class VideoCaptureProcess(mp.Process):
         while True:
             now = time.perf_counter()
 
-            if now >= next_sample_time:
-                # Advance deadline by exact 160ms increment to prevent cumulative drift
-                next_sample_time += self.target_interval_sec
+            if now < next_sample_time:
+                # Sleep for most of remaining delta to keep CPU usage near 0%
+                sleep_duration = next_sample_time - now - 0.005
+                if sleep_duration > 0:
+                    time.sleep(sleep_duration)
+                continue
 
-                # 1. Retrieve full 640x480 frame from hardware queue
-                ret = cap.retrieve(raw_frame) if cap.grab() else cap.read(raw_frame)[0]
+            # Advance deadline by exact 160ms increment to prevent cumulative drift
+            next_sample_time += self.target_interval_sec
 
-                if ret:
-                    # 2. Resize into shared memory slot (224, 224, 3) in background thread
-                    cv2.resize(
-                        raw_frame, 
-                        (self.target_shape[1], self.target_shape[0]), 
-                        dst=ring_buffer[current_idx], 
-                        interpolation=cv2.INTER_LINEAR
-                    )
+            # 1. Retrieve full 640x480 frame from hardware queue
+            # ret = cap.retrieve(raw_frame) if cap.grab() else cap.read(raw_frame)[0]
+            ret = cap.read(raw_frame)[0]
 
-                    # with self.write_head.get_lock():
-                    self.write_head.value = current_idx
-                    current_idx = (current_idx + 1) % self.num_frames
+            if ret:
+                # 2. Resize into shared memory slot (224, 224, 3) in background thread
+                cv2.resize(
+                    raw_frame, 
+                    (self.target_shape[1], self.target_shape[0]), 
+                    dst=ring_buffer[current_idx], 
+                    interpolation=cv2.INTER_LINEAR
+                )
 
-                    if not self.buffer_ready_event.is_set():
-                        if current_idx == (self.num_frames - 1):
-                            self.buffer_ready_event.set()
-            else:
-                # Flush OS/V4L2 hardware driver buffer so we never decode stale cached frames
-                cap.grab()
-                time.sleep(0.002)
+                # with self.write_head.get_lock():
+                self.write_head.value = current_idx
+                current_idx = (current_idx + 1) % self.num_frames
+
+                if not self.buffer_ready_event.is_set():
+                    if current_idx == (self.num_frames - 1):
+                        self.buffer_ready_event.set()
+            # else:
+            #     # Flush OS/V4L2 hardware driver buffer so we never decode stale cached frames
+            #     cap.grab()
+            #     time.sleep(0.002)

@@ -8,7 +8,7 @@ SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
 CURRENT_USER="$(whoami)"
 USER_HOME="$HOME"
 WORKING_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BINARY_PATH="${WORKING_DIR}/mpv_service.bin"
+BINARY_PATH="${WORKING_DIR}/mpv_service.dist/mpv_service.bin"
 if [ ! -f "$BINARY_PATH" ]; then
 	echo "[Error] Binary file not found at : $BINARY_PATH"
 	echo "	Please build the Nuitka binary first."
@@ -27,10 +27,10 @@ After=mqtt.service
 [Service]
 Type=simple
 User=${CURRENT_USER}
-WorkingDirectory=${WORKING_DIR}
-# Environment="LD_PRELOAD=/usr/lib/aarch64-linux-gnu/libjemalloc.so.2"
-MemoryHigh=300M
-MemoryMax=350M
+WorkingDirectory=${WORKING_DIR}/mpv_service.dist
+Environment="LD_PRELOAD=/usr/lib/aarch64-linux-gnu/libjemalloc.so.2"
+# MemoryHigh=400M
+# MemoryMax=450M
 ExecStart=${BINARY_PATH}
 
 Restart=always

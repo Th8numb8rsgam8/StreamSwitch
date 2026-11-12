@@ -25,11 +25,15 @@ class MQTTService:
         self._MOSQUITTO_HOSTNAME = "mosquitto-broker"
         self._MOSQUITTO_BROKER_PORT = 1883
 
-        self._current_track = {"track": None, "status": "stopped"}
+        self._current_track = {"track": "None", "status": "stopped"}
         self._socket_path = "/tmp/kronos_mpv.sock"
 
-        with open("mqtt_commands.json") as f:
-            self._mqtt_commands = json.load(f)
+        if "__compiled__" in globals():
+            with open(Path(sys.argv[0]).parent.parent.joinpath("mqtt_commands.json")) as f:
+                self._mqtt_commands = json.load(f)
+        else:
+            with open("mqtt_commands.json") as f:
+                self._mqtt_commands = json.load(f)
 
         self._start_ipc_listener()
 
@@ -38,7 +42,7 @@ class MQTTService:
             is_registered = self._check_tailscale_status()
             if is_registered:
                 subprocess.run(
-                    ["sudo", "systemctl", "stop", "device-registration.service"], 
+                    ["sudo", "systemctl", "stop", "ble.service"], 
                     capture_output=True)
                 self._initialize_mqtt_client()
             else:
@@ -46,12 +50,12 @@ class MQTTService:
                 sys.exit(0)
         else:
             subprocess.run(
-                ["sudo", "systemctl", "start", "device-registration.service"], 
+                ["sudo", "systemctl", "start", "ble.service"], 
                 capture_output=True)
             sys.exit(0)
 
     def _start_ipc_listener(self):
-        "Listend on a local Unix Domain Socket for track status updates from MPVService"
+        "Listen on a local Unix Domain Socket for track status updates from MPVService"
         if os.path.exists(self._socket_path):
             os.unlink(self._socket_path)
 
@@ -213,7 +217,7 @@ class MQTTService:
                 #     print("Failed to publish message")
 
                 telemetry_payload = {
-                    "Current Track": self._current_track
+                    "Current Track": self._current_track["track"]
                 }
 
                 operating_temperature = subprocess.run(
@@ -221,7 +225,7 @@ class MQTTService:
                     capture_output=True, 
                     text=True)
                 if operating_temperature.returncode == 0:
-                    telemetry_payload["Operating Temperature"] = operating_temperature.stdout.strip()
+                    telemetry_payload["Temperature"] = operating_temperature.stdout.strip()
 
                 streamswitch_status = subprocess.run(
                     ["systemctl", "is-active", "streamswitch.service"], 

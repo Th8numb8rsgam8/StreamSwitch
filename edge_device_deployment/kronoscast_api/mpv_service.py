@@ -1,5 +1,6 @@
 import os
 import time
+import json
 import threading
 import socket
 from pathlib import Path
@@ -22,6 +23,7 @@ class MPVService:
         self._max_storage_bytes = 10 * 1024 ** 3
 
         self._socket_path = "/tmp/kronos_mpv.sock"
+        self._streamswitch_socket_path = "/tmp/kronos_streamswitch.sock"
 
         connected_hdmi_outputs = self._get_connected_hdmi_outputs()
         self._player = self._initialize_mpv_player(connected_hdmi_outputs[0])
@@ -43,7 +45,8 @@ class MPVService:
             })
             client.sendall(payload.encode('utf-8'))
             client.close()
-        except Exception:
+        except Exception as e:
+            print(str(e))
             pass
 
     def _get_connected_hdmi_outputs(self):
@@ -114,7 +117,9 @@ class MPVService:
             "cache-secs": 10,
             "demuxer-max-bytes": "8MiB", # Limits total forward stream cache buffer
             "demuxer-max-back-bytes": "2MiB", # Restricts retained memory behind current playback position
-            "stream-buffer-size": "32KiB" # Reduces I/O block buffer size for incoming HTTP chunks
+            "stream-buffer-size": "32KiB", # Reduces I/O block buffer size for incoming HTTP chunks
+
+            "input-ipc-server": self._streamswitch_socket_path
         }
 
         player = mpv.MPV(**mpv_opts)
@@ -128,12 +133,25 @@ class MPVService:
 
         return player
 
+    def _get_hardware_id(self):
+        try:
+            with open('/sys/firmware/devicetree/base/serial-number', 'r') as f:
+                return f.read().strip("\x00").strip()
+        except Exception as e:
+            print(f"Error reading hardware ID: {e}")
+            return None
+
     def _fetch_playlist_from_cloud(self):
 
         import requests
         try:
-            response = requests.get(
+            payload = {
+                "hardware_id": self._get_hardware_id(),
+            }
+            response = requests.post(
                 self._base_url,
+                json=payload,
+                timeout=10
                 # cert=(
                 #     self._certs_dir.joinpath("client.crt"), 
                 #     self._certs_dir.joinpath("client.key")
@@ -214,6 +232,9 @@ class MPVService:
 
     def sync_worker(self):
 
+        local_cache = [x for x in self._video_cache_dir.rglob("*.mp4")]
+        self._update_player_playlist(local_cache)
+
         interval = 10
         while True:
             print("[Sync Worker] Checking cloud for updates...")
@@ -225,8 +246,9 @@ class MPVService:
 
                 for item in playlist:
                     video_id = item["id"]
-                    filepath = self._video_cache_dir.joinpath(f'{video_id}.mp4')
-                    temp_filepath = self._video_cache_dir.joinpath(f'{video_id}.tmp')
+                    user_id, video_name = video_id.split("/")
+                    filepath = self._video_cache_dir.joinpath(f'{video_name}.mp4')
+                    temp_filepath = self._video_cache_dir.joinpath(f'{video_name}.tmp')
                     file_size_bytes = item['size_bytes']
 
                     # Already cached

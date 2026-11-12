@@ -1,12 +1,12 @@
 #!/usr/bin/bash
 
-SERVICE_NAME="device-registration"
+SERVICE_NAME="ble"
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
 
 CURRENT_USER="root"
 USER_HOME="$HOME"
 WORKING_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BINARY_PATH="${WORKING_DIR}/device_registration.bin"
+BINARY_PATH="${WORKING_DIR}/device_registration.dist/device_registration.bin"
 if [! -f "$BINARY_PATH" ]; then
 	echo "[Error Binary file not found at : $BINARY_PATH"
 	echo " Please build the Nuitka binary first."
@@ -25,7 +25,7 @@ After=bluetooth.service network.target
 [Service]
 Type=simple
 User=${CURRENT_USER}
-WorkingDirectory=${WORKING_DIR}
+WorkingDirectory=${WORKING_DIR}/device_registration.dist
 Environment="LD_PRELOAD=/usr/lib/aarch64-linux-gnu/libjemalloc.so.2"
 ExecStart=${BINARY_PATH}
 

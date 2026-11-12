@@ -1,6 +1,8 @@
 import sys
 import math
+import json
 import time
+import socket
 import tarfile
 import tempfile
 from pathlib import Path
@@ -29,6 +31,7 @@ class AcceleratedRealTimeAdDetectorEngine:
         self.aggregated_dim = 1152  # Mean + Max pooled feature dimension
         self.audio_embed_dim = 1024 # YAMNet feature vector dimension
         self.tick_counter = 0
+        self.streamswitch_socket_path = "/tmp/kronos_streamswitch.sock"
 
         # ---------------------------------------------------------------------
         # Initialize TFLite YAMNet Frontend
@@ -80,6 +83,18 @@ class AcceleratedRealTimeAdDetectorEngine:
         self.vid_offsets = np.arange(-(self.num_video_frames - 1), 1)
         self.aud_offsets = np.arange(-(self.num_video_frames - 1), 1)
 
+    def pause_mpv_playlist(self, pause):
+
+        payload = {"command": ["set_property", "pause", pause]}
+        message = json.dumps(payload) + "\n"
+
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                sock.connect(self.streamswitch_socket_path)
+                sock.sendall(message.encode('utf-8'))
+        except Exception as e:
+            print(f"[Error] Failed to send pause command to MPV: {e}")
+
     def _pad_waveform(self, waveform: np.ndarray, params) -> np.ndarray:
         """Pads waveform with silence if needed to get an integral number of patches."""
         # Convert input to a 1D float32 NumPy array if it isn't one already
@@ -118,7 +133,7 @@ class AcceleratedRealTimeAdDetectorEngine:
     def _initialize_yamnet_frontend(self):
 
         if "__compiled__" in globals():
-            yamnet_tflite_location = Path(sys.argv[0]).parent.joinpath("yamnet_tflite.tar.gz")
+            yamnet_tflite_location = Path(sys.argv[0]).parent.parent.joinpath("yamnet_tflite.tar.gz")
         else:
             yamnet_tflite_location = Path(__file__).parent.parent.parent.joinpath(
                 "local_weights", "yamnet_tflite", "yamnet_tflite.tar.gz")
@@ -129,7 +144,7 @@ class AcceleratedRealTimeAdDetectorEngine:
 
             self.yamnet_tflite_frontend = tflite.Interpreter(
                 model_path=str(Path(yamnet_extract_dir).joinpath("1.tflite")),
-                num_threads=4
+                num_threads=1
             )
 
         self.waveform_input_idx = self.yamnet_tflite_frontend.get_input_details()[0]["index"]
@@ -142,7 +157,7 @@ class AcceleratedRealTimeAdDetectorEngine:
 
         self.stage1 = tflite.Interpreter(
             model_path=str(stage1_model_path), 
-            num_threads=4
+            num_threads=1
         )
         self.stage1.allocate_tensors()
         self.s1_in = self.stage1.get_input_details()[0]['index']
@@ -152,7 +167,7 @@ class AcceleratedRealTimeAdDetectorEngine:
 
         self.stage2 = tflite.Interpreter(
             model_path=str(stage2_model_path),
-            num_threads=4
+            num_threads=1
         )
         self.stage2.allocate_tensors()
         self.s2_in = self.stage2.get_input_details()[0]['index']
@@ -162,7 +177,7 @@ class AcceleratedRealTimeAdDetectorEngine:
 
         self.stage2b = tflite.Interpreter(
             model_path=str(stage2b_model_path),
-            num_threads=4
+            num_threads=1
         )
         self.stage2b.allocate_tensors()
         self.s2b_in = self.stage2b.get_input_details()[0]['index']
@@ -172,7 +187,7 @@ class AcceleratedRealTimeAdDetectorEngine:
 
         self.stage3 = tflite.Interpreter(
             model_path=str(stage3_model_path), 
-            num_threads=4
+            num_threads=2
         )
         self.stage3.allocate_tensors()
         
@@ -221,8 +236,16 @@ class AcceleratedRealTimeAdDetectorEngine:
         # =====================================================================
         # STAGE 2a: Visual Aggregator & Pooling
         # =====================================================================
-        feat_indices = (current_feature_head + self.vid_offsets) % self.num_video_frames
-        self.stage2_input_buf[0] = self.video_feature_ring[feat_indices]
+        
+        start_idx = (current_feature_head + 1) % self.num_video_frames
+        if start_idx == 0:
+            np.copyto(self.stage2_input_buf[0], self.video_feature_ring)
+        else:
+            np.copyto(self.stage2_input_buf[0, :-start_idx], self.video_feature_ring[start_idx:])
+            np.copyto(self.stage2_input_buf[0, -start_idx:], self.video_feature_ring[:start_idx])
+
+        # feat_indices = (current_feature_head + self.vid_offsets) % self.num_video_frames
+        # self.stage2_input_buf[0] = self.video_feature_ring[feat_indices]
 
         self.stage2.set_tensor(self.s2_in, self.stage2_input_buf)
         self.stage2.invoke()
@@ -262,7 +285,7 @@ class AcceleratedRealTimeAdDetectorEngine:
         self.stage3.set_tensor(self.s3_visual_in, pooled_visual_features)
         self.stage3.invoke()
         raw_probs = self.stage3.get_tensor(self.s3_out)[0]
-        print(f"{raw_probs.round(3)}")
+        # print(f"{raw_probs.round(3)}")
 
 
 class FullRealTimeAdDetectorEngine:

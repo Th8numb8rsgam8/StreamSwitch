@@ -1,14 +1,11 @@
 import os
 import sys
-import time
 import re
 import sys
 import glob
 import subprocess
 from pathlib import Path
-import mpv
 
-import pdb
 
 class DeviceController:
 
@@ -24,7 +21,7 @@ class DeviceController:
 
         self._connected_hdmi_outputs = []
         self._get_connected_hdmi_outputs()
-        self._initialize_mpv_player()
+        # self._initialize_mpv_player()
 
     def _setup_cec_physical_addresses(self):
 
@@ -103,37 +100,5 @@ class DeviceController:
         if len(self._connected_hdmi_outputs) > 1:
             print("WARNING: More than one HDMI output is active, choosing the first one in the list by default...")
 
-    def _initialize_mpv_player(self):
-        
-        hdmi_connector = self._connected_hdmi_outputs[0]
-        mpv_opts = {
-            "vo": "gpu",
-            "drm_connector": hdmi_connector,
-            "hwdec": "v4l2m2m-copy",
-            "gpu_context": "drm",
-            "gpu_api": "opengl",
-            "opengl_es": "yes",
-            "ao": "alsa",
-            "audio_device": "alsa/hdmi:CARD=vc4hdmi0,DEV=0",
-            "audio_exclusive": "yes",
-            "fullscreen": True,
-            "osc": False,
-            "osd_bar": False,
-            "keep_open": True,
-            "pause": True
-        }
-
-        self.player = mpv.MPV(**mpv_opts)
-        self.player['loop-playlist'] = 'inf'
-
-        if "__compiled__" in globals():
-            ad_files_dir = Path(sys.argv[0]).parent.resolve()
-        else:
-            ad_files_dir = Path(__file__).parent.resolve()
-
-        for ad_path in ad_files_dir.rglob("*.mp4"):
-            self.player.playlist_append(str(ad_path))
-        self.player.playlist_pos = 0
-        if len(self.player.playlist) == 0:
-            print(f"[MPV Warning] No MP4 files found.")
-        print(f"[MPV Engine] Pre-loaded {len(self.player.playlist)} ad videos on {hdmi_connector}.")
+if __name__ == "__main__":
+    device_controller = DeviceControler()

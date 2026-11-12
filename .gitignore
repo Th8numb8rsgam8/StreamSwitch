@@ -6,6 +6,9 @@ training_data/**
 !training_data/023d93ac-cbe0-47aa-a91c-06b3d8889e2c/metadata.json
 !training_data/023d93ac-cbe0-47aa-a91c-06b3d8889e2c/audio_16khz.wav
 !training_data/023d93ac-cbe0-47aa-a91c-06b3d8889e2c/labels.npy
+edge_device_deployment/ad_detector_tflite/
+edge_device_deployment/yamnet_tflite.tar.gz
+*.dist/
 __pycache__/
 *.png
 *.bin

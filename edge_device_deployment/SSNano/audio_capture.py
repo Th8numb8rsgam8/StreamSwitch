@@ -81,23 +81,32 @@ class AudioCaptureProcess(mp.Process):
 
         current_idx = 0
 
-        while True:
+        downsampled_scratch = np.empty((self.target_chunk, self.channels), dtype=np.int16)
 
-            # Block until 160ms of audio arrives from hardware ALSA driver
-            data = stream.read(read_frames, exception_on_overflow=False)
-            numpy_data = np.frombuffer(data, dtype=np.int16).reshape(read_frames, self.channels)
+        try:
+            while True:
 
-            if native_rate == 48000:
-                # 3:1 Downsample: Pick every 3rd sample -> (2560, channels)
-                ring_buffer[current_idx] = numpy_data[::3]
-            else:
-                ring_buffer[current_idx] = numpy_data
+                # Block until 160ms of audio arrives from hardware ALSA driver
+                data = stream.read(read_frames, exception_on_overflow=False)
+                numpy_data = np.frombuffer(data, dtype=np.int16).reshape(read_frames, self.channels)
 
-            # Update write head atomically
-            # with self.write_head.get_lock():
-            self.write_head.value = current_idx
+                if native_rate == 48000:
+                    # 3:1 Downsample: Pick every 3rd sample -> (2560, channels)
+                    # ring_buffer[current_idx] = numpy_data[::3]
+                    np.copyto(downsampled_scratch, numpy_data[::3])
+                    ring_buffer[current_idx] = downsampled_scratch
+                else:
+                    ring_buffer[current_idx] = numpy_data
 
-            current_idx = (current_idx + 1) % self.num_chunks
-            if not self.buffer_ready_event.is_set():
-                if current_idx == (self.num_chunks - 1):
-                    self.buffer_ready_event.set()
+                # Update write head atomically
+                # with self.write_head.get_lock():
+                self.write_head.value = current_idx
+
+                current_idx = (current_idx + 1) % self.num_chunks
+                if not self.buffer_ready_event.is_set():
+                    if current_idx == (self.num_chunks - 1):
+                        self.buffer_ready_event.set()
+        finally:
+            stream.stop_stream()
+            streamm.close()
+            p.terminate()

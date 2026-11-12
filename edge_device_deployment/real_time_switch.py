@@ -26,11 +26,22 @@ if __name__ == "__main__":
     video_buf_shape = (NUM_VIDEO_FRAMES, *VIDEO_FRAME_SHAPE)
     audio_buf_shape = (NUM_AUDIO_CHUNKS, AUDIO_CHUNK_SIZE, NUM_AUDIO_CHANNELS)
 
+    # Clear out stale shm blocks due to a bad previous crash
+    for shm_name in ("psm_video", "psm_audio"):
+        try:
+            existing_shm = shared_memory.SharedMemory(name=shm_name)
+            existing_shm.close()
+            existing_shm.unlink()
+        except FileNotFoundError:
+            pass
+
     video_shm = shared_memory.SharedMemory(
+        name="psm_video",
         create=True, 
         size=int(np.prod(video_buf_shape) * np.uint8().itemsize))
 
     audio_shm = shared_memory.SharedMemory(
+        name="psm_audio",
         create=True, 
         size=int(np.prod(audio_buf_shape) * np.int16().itemsize))
 
@@ -94,7 +105,7 @@ if __name__ == "__main__":
     # )
 
     if "__compiled__" in globals():
-        ad_detector_location = Path(sys.argv[0]).parent.resolve()
+        ad_detector_location = Path(sys.argv[0]).parent.parent.resolve()
     else:
         ad_detector_location = Path(__file__).parent.parent.joinpath("local_weights")
 
@@ -145,7 +156,7 @@ if __name__ == "__main__":
                         audio_write_head=audio_write_head
                     )
 
-            time.sleep(0.005)  # Relieve CPU spinning between ticks
+            time.sleep(0.025)  # Relieve CPU spinning between ticks
 
     except KeyboardInterrupt:
         print("\nShutting down pipeline...")

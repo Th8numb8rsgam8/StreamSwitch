@@ -8,7 +8,7 @@ SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
 CURRENT_USER="$(whoami)"
 USER_HOME="$HOME"
 WORKING_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BINARY_PATH="${WORKING_DIR}/real_time_switch.bin"
+BINARY_PATH="${WORKING_DIR}/real_time_switch.dist/real_time_switch.bin"
 if [ ! -f "$BINARY_PATH" ]; then
 	echo "[Error] Binary file not found at : $BINARY_PATH"
 	echo "	Please build the Nuitka binary first."
@@ -33,11 +33,11 @@ Type=simple
 User=${CURRENT_USER}
 Group=${CURRENT_USER}
 
-# Expanded absolute paths
-WorkingDirectory=${WORKING_DIR}
-ExecStart=${BINARY_PATH}
-
+# Environment="LD_PRELOAD=/usr/lib/aarch64-linux-gnu/libjemalloc.so.2"
 Environment=PYTHONUNBUFFERED=1
+# Expanded absolute paths
+WorkingDirectory=${WORKING_DIR}/real_time_switch.dist
+ExecStart=${BINARY_PATH}
 
 Restart=always
 RestartSec=3s

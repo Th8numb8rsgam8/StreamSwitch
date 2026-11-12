@@ -6,7 +6,7 @@ import time
 import subprocess
 import jwt
 import threading
-# from pathlib import Path
+from pathlib import Path
 from gi.repository import GLib
 from bluezero import localGATT, GATT, advertisement
 from network_manager import NetworkManager
@@ -224,8 +224,12 @@ class BluetoothService:
 
         bluetooth_mac_addr = check_bluetooth_mac_addr.stdout.strip()
 
-        with open("bluetooth_uuids.json") as f:
-            bluetooth_uuids = json.load(f)
+        if "__compiled__" in globals():
+            with open(Path(sys.argv[0]).parent.parent.joinpath("bluetooth_uuids.json")) as f:
+                bluetooth_uuids = json.load(f)
+        else:
+            with open("bluetooth_uuids.json") as f:
+                bluetooth_uuids = json.load(f)
 
         service_uuid = bluetooth_uuids["service_uuid"]
         characteristics = bluetooth_uuids["characteristics"]
