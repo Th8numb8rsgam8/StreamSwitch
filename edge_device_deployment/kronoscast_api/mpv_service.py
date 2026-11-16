@@ -313,12 +313,3 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         print("[Player] Shutting down...")
         mpv_service.terminate_player()
-
-# def send_mpv_command(command):
-#     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-#     sock.connect("/tmp/mpv-socket")
-#     message = json.dumps({"command": command}) + "\n"
-#     sock.sendall(message.encode('utf-8'))
-#     sock.close()
-
-# send_mpv_command(["set_property", "pause", True])

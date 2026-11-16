@@ -4,6 +4,8 @@ import subprocess
 
 class NetworkManager:
 
+    SERVICE_CONTROLLER = "/usr/local/bin/service-controller.sh"
+
     @classmethod
     def _get_saved_profiles(cls):
     
@@ -102,9 +104,13 @@ class NetworkManager:
     
             if profile_name in saved_profiles:
                 print(f"Stale profile found for '{profile_name}'. Deleting...")
+                # subprocess.run(
+                #     ["sudo", "nmcli", "connection", "delete", "id", profile_name],
+                #     capture_output=True,
+                #     check=True
+                # )
                 subprocess.run(
-                    ["sudo", "nmcli", "connection", "delete", "id", profile_name],
-                    capture_output=True,
+                    ["sudo", cls.SERVICE_CONTROLLER, "connection-delete", profile_name],
                     check=True
                 )
                 print(f"Successfully removed stale profile '{profile_name}'.")
@@ -117,8 +123,13 @@ class NetworkManager:
     def delete_connection(cls, profile_name):
     
         try:
+            # result = subprocess.run(
+            #     ["sudo", "nmcli", "connection", "delete", "id", profile_name],
+            #     capture_output=True,
+            #     check=True
+            # )
             result = subprocess.run(
-                ["sudo", "nmcli", "connection", "delete", "id", profile_name],
+                ["sudo", cls.SERVICE_CONTROLLER, "connection-delete", profile_name],
                 capture_output=True,
                 check=True
             )
@@ -136,7 +147,8 @@ class NetworkManager:
     
         print(f"Scanning and connecting directly to '{ssid}'...")
     
-        cmd = ["sudo", "nmcli", "--ask", "dev", "wifi", "connect", ssid]
+        # cmd = ["sudo", "nmcli", "--ask", "dev", "wifi", "connect", ssid]
+        cmd = ["sudo", cls.SERVICE_CONTROLLER, "wifi-connect", ssid]
     
         try:
             result = subprocess.run(
@@ -158,7 +170,8 @@ class NetworkManager:
     
         try:
             print(f"Attempting to bring up existing profile: {profile_name}...")
-            cmd = ["sudo", "nmcli", "connection", "up", "id", profile_name]
+            # cmd = ["sudo", "nmcli", "connection", "up", "id", profile_name]
+            cmd = ["sudo", cls.SERVICE_CONTROLLER, "connection-up", profile_name]
             result = subprocess.run(cmd, capture_output=True, text=True, check=True)
             return True
         except subprocess.CalledProcessError:

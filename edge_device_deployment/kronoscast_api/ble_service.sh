@@ -3,7 +3,7 @@
 SERVICE_NAME="ble"
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
 
-CURRENT_USER="root"
+CURRENT_USER="sentinel"
 USER_HOME="$HOME"
 WORKING_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BINARY_PATH="${WORKING_DIR}/device_registration.dist/device_registration.bin"

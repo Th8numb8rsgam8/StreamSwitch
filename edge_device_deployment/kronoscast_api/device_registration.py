@@ -26,6 +26,8 @@ store = ProvisioningStore()
 
 class HardwareRegistration:
 
+    SERVICE_CONTROLLER = "/usr/local/bin/service-controller.sh"
+
     status_char = None
     # certs_dir = Path("certs").resolve()
 
@@ -114,19 +116,12 @@ class HardwareRegistration:
         data = response_data.json()
         result = subprocess.run([
             "sudo",
-            "tailscale",
-            "up",
-            "--login-server",
+            cls.SERVICE_CONTROLLER,
+            "tailscale-login",
             data["login_server"],
-            "--authkey",
             data["preauth_key"],
-            "--hostname",
             f"{cls.get_hostname()}-{cls.get_hardware_id()}"
-        ])
-        if result.returncode == 0:
-            print(f'Successfully connected to data["login_server"] private network')
-        else:
-            print(f'Failed to connect to data["login_server"] private network')
+        ], timeout=20)
 
     @classmethod
     def _run_provisioning_flow(cls):
@@ -148,60 +143,62 @@ class HardwareRegistration:
 
         cls.update_status("CONNECTING_DEVICE_TO_WIFI")
         print(f"[Provisioner] Atempting connection to Wi-Fi SSID: {store.SSID}...")
-        success = NetworkManager.connect_new_wifi_securely(store.SSID, store.PASSWORD)
-        if success:
-            time.sleep(5) # wait for connection before checking
-            cls.update_status("VERIFYING_CONNECTION")
-            if NetworkManager.check_online_status():
-                cls.update_status("DEVICE_ONLINE")
-                print("Network connection verified")
-            else:
-                cls.update_status("ERROR_WIFI_CONNECTION_FAILED")
-                NetworkManager.delete_connection(store.SSID)
-                store.IS_PROVISIONING = False
-                return
-
-            print("[Provisioner] Internet access is established!")
-            hardware_id = cls.get_hardware_id()
-
-            # credentials_mgr = mTLSCredentialsManager(cls.certs_dir)
-            # csr_pem = credentials_mgr.generate_device_csr()
-
-            headers = {
-                "Authorization": f"Bearer {store.JWT}",
-                "Content-Type": "application/json"
-            }
-
-            payload = {
-                "hardware_id": hardware_id,
-                # "csr": csr_pem.decode('utf-8')
-            }
-
-            cls.update_status("REGISTERING_DEVICE_WITH_BACKEND")
-            print(f"[Provisioner] Sending HTTPS POST to {backend_url}.")
-            import requests
-            try:
-                response = requests.post(
-                    backend_url,
-                    json=payload, 
-                    headers=headers, 
-                    timeout=10
-                )
-                if response.status_code in (200, 201):
-                    print("[Provisioner] Hardware registration successful!")
-                    cls.update_status("SUCCESS")
-                    # cls.save_client_certificate(response)
-                    cls.connect_to_private_network(response)
+        already_online = NetworkManager.check_online_status():
+        if not already_online:
+            success = NetworkManager.connect_new_wifi_securely(store.SSID, store.PASSWORD)
+            if success:
+                time.sleep(5) # wait for connection before checking
+                cls.update_status("VERIFYING_CONNECTION")
+                if NetworkManager.check_online_status():
+                    cls.update_status("DEVICE_ONLINE")
+                    print("Network connection verified")
                 else:
-                    print(f"[Provisioner] Backend rejected registration: {response.status_code} {response.text}")
-                    cls.update_status(f"ERROR_BACKEND_{response.text}")
+                    cls.update_status("ERROR_WIFI_CONNECTION_FAILED")
                     NetworkManager.delete_connection(store.SSID)
-            except Exception as e:
-                print(f"[Provisioner] HTTPS request error: {e}")
-                cls.update_status("ERROR_HTTP_FAILED")
+                    store.IS_PROVISIONING = False
+                    return
+
+        print("[Provisioner] Internet access is established!")
+        hardware_id = cls.get_hardware_id()
+
+        # credentials_mgr = mTLSCredentialsManager(cls.certs_dir)
+        # csr_pem = credentials_mgr.generate_device_csr()
+
+        headers = {
+            "Authorization": f"Bearer {store.JWT}",
+            "Content-Type": "application/json"
+        }
+
+        payload = {
+            "hardware_id": hardware_id,
+            # "csr": csr_pem.decode('utf-8')
+        }
+
+        cls.update_status("REGISTERING_DEVICE_WITH_BACKEND")
+        print(f"[Provisioner] Sending HTTPS POST to {backend_url}.")
+        import requests
+        try:
+            response = requests.post(
+                backend_url,
+                json=payload, 
+                headers=headers, 
+                timeout=10
+            )
+            if response.status_code in (200, 201):
+                print("[Provisioner] Hardware registration successful!")
+                # cls.save_client_certificate(response)
+                cls.connect_to_private_network(response)
+                cls.update_status("SUCCESS")
+            else:
+                print(f"[Provisioner] Backend rejected registration: {response.status_code} {response.text}")
+                cls.update_status(f"ERROR_BACKEND_{response.text}")
                 NetworkManager.delete_connection(store.SSID)
-            finally:
-                store.IS_PROVISIONING = False
+        except Exception as e:
+            print(f"[Provisioner] HTTPS request error: {e}")
+            cls.update_status("ERROR_HTTP_FAILED")
+            NetworkManager.delete_connection(store.SSID)
+        finally:
+            store.IS_PROVISIONING = False
 
 
 class BluetoothService:
@@ -334,8 +331,9 @@ class BluetoothService:
 
     def run(self):
 
-        self.check_network_connectivity()
-        GLib.timeout_add_seconds(self._check_interval, self.check_network_connectivity)
+        # self.check_network_connectivity()
+        # GLib.timeout_add_seconds(self._check_interval, self.check_network_connectivity)
+        self.start_ble_service()
         self.loop = GLib.MainLoop()
         try:
             self.loop.run()
@@ -346,5 +344,6 @@ class BluetoothService:
 
 
 if __name__ == '__main__':
+
     bluetooth_service = BluetoothService()
     bluetooth_service.run()

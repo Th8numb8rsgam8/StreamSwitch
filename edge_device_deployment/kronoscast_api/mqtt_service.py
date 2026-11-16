@@ -12,12 +12,22 @@ from pathlib import Path
 # import urllib.parse as urlparse
 import paho.mqtt.client as mqtt
 from network_manager import NetworkManager
+from device_controls import DeviceController
 
 # import pdb
 
 class MQTTService:
 
     def __init__(self):
+
+        self._SERVICE_CONTROLLER = "/usr/local/bin/service-controller.sh"
+
+        self._mqtt_commands = {
+            "STREAMSWITCH_ON": ["sudo", self._SERVICE_CONTROLLER, "start-streamswitch"],
+            "STREAMSWITCH_OFF": ["sudo", self._SERVICE_CONTROLLER, "stop-streamswitch"],
+            "REBOOT": ["sudo", self._SERVICE_CONTROLLER, "reboot"]
+        }
+        self._dev_controller = DeviceController()
 
         # domain = "192.168.1.158"
         self._NODE_HOSTNAME = "nodejs"
@@ -28,31 +38,20 @@ class MQTTService:
         self._current_track = {"track": "None", "status": "stopped"}
         self._socket_path = "/tmp/kronos_mpv.sock"
 
-        if "__compiled__" in globals():
-            with open(Path(sys.argv[0]).parent.parent.joinpath("mqtt_commands.json")) as f:
-                self._mqtt_commands = json.load(f)
-        else:
-            with open("mqtt_commands.json") as f:
-                self._mqtt_commands = json.load(f)
-
         self._start_ipc_listener()
 
-        is_online = NetworkManager.check_online_status()
-        if is_online:
-            is_registered = self._check_tailscale_status()
-            if is_registered:
-                subprocess.run(
-                    ["sudo", "systemctl", "stop", "ble.service"], 
-                    capture_output=True)
-                self._initialize_mqtt_client()
-            else:
-                print("Device is online but not registered")
-                sys.exit(0)
-        else:
-            subprocess.run(
-                ["sudo", "systemctl", "start", "ble.service"], 
-                capture_output=True)
-            sys.exit(0)
+        subprocess.run(["sudo", self._SERVICE_CONTROLLER, "start-ble"])
+        while True: # wait for BLE Service to register device
+            is_online = NetworkManager.check_online_status()
+            if is_online:
+                is_registered = self._check_tailscale_status()
+                if is_registered:
+                    break
+            time.sleep(10)
+
+        time.sleep(5) # safety wait buffer if device is registered from the start
+        subprocess.run(["sudo", self._SERVICE_CONTROLLER, "stop-ble"])
+        self._initialize_mqtt_client()
 
     def _start_ipc_listener(self):
         "Listen on a local Unix Domain Socket for track status updates from MPVService"
@@ -98,7 +97,6 @@ class MQTTService:
                 return True
         except requests.exceptions.ConnectionError as e:
             print(str(e))
-            sys.exit(1)
         return False
 
     def _initialize_mqtt_client(self):
@@ -153,6 +151,8 @@ class MQTTService:
         print(f"Received message on [{msg.topic}]: {msg.payload.decode()}")
         command = json.loads(msg.payload.decode())
         subprocess.run(self._mqtt_commands[command["command"]])
+        if command["command"] == "STREAMSWITCH_OFF":
+            self._dev_controller.run_cec_switch("Content")
     
     def _on_disconnect(self, client, userdata, flags, reason_code, properties=None):
         if reason_code != 0:
@@ -199,10 +199,11 @@ class MQTTService:
 
     def run(self):
 
-        success = self._retrieve_mqtt_topics()
-        if not success:
-            sys.exit(1)
-
+        while True:
+            success = self._retrieve_mqtt_topics()
+            if success:
+                break
+            time.sleep(10)
         self._client.loop_start()
 
         try:
