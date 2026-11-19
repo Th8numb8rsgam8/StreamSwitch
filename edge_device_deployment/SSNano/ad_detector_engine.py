@@ -9,6 +9,8 @@ from pathlib import Path
 from dataclasses import dataclass
 import numpy as np
 import ai_edge_litert.interpreter as tflite
+from .real_time_state_machine import SSNanoStateMachine
+from .device_controls import DeviceController
 
 import pdb
 
@@ -20,9 +22,14 @@ class AcceleratedRealTimeAdDetectorEngine:
         stage2_model_path,
         stage2b_model_path,
         stage3_model_path,
-        dev_controller
     ):
-        self.dev_controller = dev_controller
+        self.dev_controller = DeviceController()
+        self.state_machine = SSNanoStateMachine(
+            low_threshold=0.250,
+            high_threshold=0.750,
+            window_size=12)
+        self.current_state = "CONTENT"
+
         Params.tflite_compatible = True
         self.video_frame_shape=(224,224,3)
         self.seq_len = 10
@@ -285,7 +292,11 @@ class AcceleratedRealTimeAdDetectorEngine:
         self.stage3.set_tensor(self.s3_visual_in, pooled_visual_features)
         self.stage3.invoke()
         raw_probs = self.stage3.get_tensor(self.s3_out)[0]
-        # print(f"{raw_probs.round(3)}")
+        self.state_machine.process_stride(raw_probs.round(3))
+
+        if self.state_machine.current_state != self.current_state:
+            self.current_state = self.state_machine.current_state
+            self.dev_controller.run_cec_switch(self.current_state)
 
 
 class FullRealTimeAdDetectorEngine:

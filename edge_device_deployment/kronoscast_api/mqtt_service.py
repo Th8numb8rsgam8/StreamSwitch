@@ -2,6 +2,7 @@ import os
 import sys
 import json
 import time
+import signal
 # import ssl
 import subprocess
 import uuid
@@ -11,6 +12,8 @@ from pathlib import Path
 # import certifi
 # import urllib.parse as urlparse
 import paho.mqtt.client as mqtt
+from paho.mqtt.properties import Properties
+from paho.mqtt.packettypes import PacketTypes
 from network_manager import NetworkManager
 from device_controls import DeviceController
 
@@ -37,6 +40,8 @@ class MQTTService:
 
         self._current_track = {"track": "None", "status": "stopped"}
         self._socket_path = "/tmp/kronos_mpv.sock"
+        self._running = True
+        self._client = None
 
         self._start_ipc_listener()
 
@@ -51,6 +56,11 @@ class MQTTService:
 
         time.sleep(5) # safety wait buffer if device is registered from the start
         subprocess.run(["sudo", self._SERVICE_CONTROLLER, "stop-ble"])
+
+        while not self._retrieve_mqtt_topics():
+            print("[MQTT] Retrying topic retrieval in 10s...")
+            time.sleep(10)
+
         self._initialize_mqtt_client()
 
     def _start_ipc_listener(self):
@@ -102,7 +112,8 @@ class MQTTService:
     def _initialize_mqtt_client(self):
 
         # Create MQTT client instance
-        client_id = f"edge_device_{uuid.uuid4().hex}"
+        hw_id = self._get_hardware_id() or uuid.uuid4().hex
+        client_id = f"edge_device_{hw_id}"
         self._client = mqtt.Client(
             client_id=client_id, 
             transport="tcp",
@@ -119,14 +130,33 @@ class MQTTService:
         #     cert_reqs=ssl.CERT_REQUIRED
         # )
 
+        will_props = Properties(PacketTypes.WILLMESSAGE)
+        will_props.WillDelayInterval = 5
+
+        lwt_payload = json.dumps({
+            "status": "offline",
+            "reason": "unexpected_disconnect"
+        })
+
+        self._client.will_set(
+            topic=self._TOPIC_PUBLISH,
+            payload=lwt_payload,
+            qos=1,
+            retain=True,
+            properties=will_props
+        )
+
         try:
             self._client.on_connect = self._on_connect
             self._client.on_message = self._on_message
             self._client.on_disconnect = self._on_disconnect
+
+            # Keep alive 15s -> Mosquitto fires LWT after ~22.5s of silence + 5s WillDelayInterval
             self._client.connect(
                 self._MOSQUITTO_HOSTNAME, 
                 self._MOSQUITTO_BROKER_PORT, 
-                keepalive=60)
+                keepalive=15
+            )
         except OSError as e:
             print(str(e))
             sys.exit(1)
@@ -144,6 +174,9 @@ class MQTTService:
             print("Connected successfully to Mosquitto broker!")
             client.subscribe(self._TOPIC_SUBSCRIBE, qos=1)
             print(f"Subscribed to topic: {self._TOPIC_SUBSCRIBE}")
+
+            online_payload = json.dumps({"status": "online"})
+            client.publish(self._TOPIC_PUBLISH, online_payload, qos=1, retain=True)
         else:
             print(f"Failed to connect, return code {rc}")
 
@@ -152,7 +185,7 @@ class MQTTService:
         command = json.loads(msg.payload.decode())
         subprocess.run(self._mqtt_commands[command["command"]])
         if command["command"] == "STREAMSWITCH_OFF":
-            self._dev_controller.run_cec_switch("Content")
+            self._dev_controller.run_cec_switch("CONTENT")
     
     def _on_disconnect(self, client, userdata, flags, reason_code, properties=None):
         if reason_code != 0:
@@ -196,64 +229,77 @@ class MQTTService:
             print(f"Tailscale check error: {e}")
             return False
 
+    def shutdown(self):
+
+        if not self._running:
+            return
+        self._running = False
+        print("Stopping MQTT service...")
+
+        if self._client and self._client.is_connected():
+            offline_payload = json.dumps({
+                "status": "offline",
+                "reason": "graceful_shutdown"
+            })
+            info = self._client.publish(self._TOPIC_PUBLISH, offline_payload, qos=1, retain=True)
+            info.wait_for_publish(timeout=2.0)
+            self._client.loop_stop()
+            self._client.disconnect()
+
+        print("Disconnected safely")
 
     def run(self):
 
-        while True:
-            success = self._retrieve_mqtt_topics()
-            if success:
-                break
-            time.sleep(10)
         self._client.loop_start()
 
-        try:
-            while True:
+        while self._running:
 
-                payload = f'{{"status": "online"}}'
-                result = self._client.publish(self._TOPIC_PUBLISH, payload, qos=0)
+            telemetry_payload = {
+                "Current Track": self._current_track["track"]
+            }
+            print(self._current_track)
 
-                # if result.rc == mqtt.MQTT_ERR_SUCCESS:
-                #     print(f"Published to {self._TOPIC_PUBLISH}: {payload}")
-                # else:
-                #     print("Failed to publish message")
+            try:
+                with open("/sys/class/thermal/thermal_zone0/temp", "r") as f:
+                    telemetry_payload["Temperature"] = f.read().strip()
+            except OSError:
+                pass
 
-                telemetry_payload = {
-                    "Current Track": self._current_track["track"]
-                }
+            streamswitch_status = subprocess.run(
+                ["systemctl", "is-active", "streamswitch.service"], 
+                capture_output=True, 
+                text=True)
 
-                operating_temperature = subprocess.run(
-                    ["cat", "/sys/class/thermal/thermal_zone0/temp"], 
-                    capture_output=True, 
-                    text=True)
-                if operating_temperature.returncode == 0:
-                    telemetry_payload["Temperature"] = operating_temperature.stdout.strip()
+            telemetry_payload["SSNano Service"] = "inactive" if streamswitch_status.returncode == 3 else "active"
 
-                streamswitch_status = subprocess.run(
-                    ["systemctl", "is-active", "streamswitch.service"], 
-                    capture_output=True, 
-                    text=True)
+            result = self._client.publish(
+                self._TOPIC_TELEMETRY, 
+                json.dumps(telemetry_payload), 
+                qos=0, 
+                retain=True)
 
-                telemetry_payload["SSNano Service"] = "inactive" if streamswitch_status.returncode == 3 else "active"
+            if result.rc == mqtt.MQTT_ERR_SUCCESS:
+                print(f"Published to {self._TOPIC_TELEMETRY}: {telemetry_payload}")
+            else:
+                print("Failed to publish message")
 
-                result = self._client.publish(
-                    self._TOPIC_TELEMETRY, 
-                    json.dumps(telemetry_payload), 
-                    qos=0, 
-                    retain=True)
-
-                if result.rc == mqtt.MQTT_ERR_SUCCESS:
-                    print(f"Published to {self._TOPIC_TELEMETRY}: {telemetry_payload}")
-                else:
-                    print("Failed to publish message")
-
-                time.sleep(10)
-
-        except KeyboardInterrupt:
-            print("Stopping script...")
-            self._client.loop_stop()
-            self._client.disconnect()
-            print("Disconnected safely.")
+            for _ in range(10):
+                if not self._running:
+                    break
+                time.sleep(1)
 
 if __name__ == "__main__":
+
     mqtt_service = MQTTService()
-    mqtt_service.run()
+
+    def handle_sigterm(signum, frame):
+        mqtt_service.shutdown()
+        sys.exit(0)
+
+    signal.signal(signal.SIGTERM, handle_sigterm)
+    signal.signal(signal.SIGINT, handle_sigterm)
+
+    try:
+        mqtt_service.run()
+    except KeyboardInterrupt:
+        mqtt_service.shutdown()

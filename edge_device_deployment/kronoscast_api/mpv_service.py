@@ -38,7 +38,7 @@ class MPVService:
             client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             client.connect(self._socket_path)
             payload = json.dumps({
-                "track": filename,
+                "track": filename.split(".")[0],
                 "path": path,
                 "status": "playing",
                 "timestamp": time.time()

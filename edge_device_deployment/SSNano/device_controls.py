@@ -1,4 +1,3 @@
-import os
 import sys
 import re
 import sys
@@ -14,25 +13,17 @@ class DeviceController:
         self.streaming_dev_addr = None
         self._phys_addr = None
         self._phys_addr_pattern = "(?:Physical Address\s*:\s*)(?P<physical_address>.*)"
-        self._shell = os.environ["SHELL"]
         self._cec_cmd = "cec-ctl"
         self._cec_dev = "/dev/cec0"
         self._setup_cec_physical_addresses()
 
         self._connected_hdmi_outputs = []
         self._get_connected_hdmi_outputs()
-        # self._initialize_mpv_player()
 
     def _setup_cec_physical_addresses(self):
 
         set_playback = subprocess.run(
-            [
-                self._shell, 
-                "-c",
-                self._cec_cmd,
-                f"-d {self._cec_dev}",
-                "--playback"
-            ],
+            [self._cec_cmd, "-d", self._cec_dev, "--playback"],
             capture_output=True,
             text=True
         )
@@ -52,21 +43,16 @@ class DeviceController:
 
     def run_cec_switch(self, current_stream):
 
-        switch_to_dev = self._phys_addr if current_stream == "Ad" else self._streaming_dev_addr
+        switch_to_dev = self._phys_addr if current_stream == "AD" else self._streaming_dev_addr
         cec_switch_cmd = [
             self._cec_cmd,
-            f"-d {self._cec_dev}",
-            "--to 0",
+            "-d", self._cec_dev,
+            "--to", "0",
             "--active-source",
             f"phys-addr={switch_to_dev}"
         ]
 
-        switch_outputs = subprocess.run(
-            " ".join(cec_switch_cmd),
-            shell=True,
-            capture_output=True,
-            text=True
-        )
+        switch_outputs = subprocess.run(cec_switch_cmd, capture_output=True, text=True)
 
     def _get_connected_hdmi_outputs(self):
         """
@@ -101,4 +87,5 @@ class DeviceController:
             print("WARNING: More than one HDMI output is active, choosing the first one in the list by default...")
 
 if __name__ == "__main__":
-    device_controller = DeviceControler()
+    device_controller = DeviceController()
+    device_controller.run_cec_switch("CONTENT")

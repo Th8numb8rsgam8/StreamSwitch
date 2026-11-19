@@ -1,4 +1,4 @@
-from .device_controls import DeviceController
+# from .device_controls import DeviceController
 from .video_capture import VideoCaptureProcess
 from .audio_capture import AudioCaptureProcess
 from .ad_detector_engine import \
@@ -8,7 +8,7 @@ from .ad_detector_engine import \
     )
 
 __all__ = [
-    "DeviceController",
+    # "DeviceController",
     "VideoCaptureProcess",
     "AudioCaptureProcess",
     "AcceleratedRealTimeAdDetectorEngine"
