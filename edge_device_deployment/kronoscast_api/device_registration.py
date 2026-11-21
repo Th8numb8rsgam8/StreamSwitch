@@ -12,7 +12,6 @@ from bluezero import localGATT, GATT, advertisement
 from network_manager import NetworkManager
 # from tls_credentials_manager import mTLSCredentialsManager
 
-# import pdb
 
 class ProvisioningStore:
     SSID = None
@@ -143,7 +142,7 @@ class HardwareRegistration:
 
         cls.update_status("CONNECTING_DEVICE_TO_WIFI")
         print(f"[Provisioner] Atempting connection to Wi-Fi SSID: {store.SSID}...")
-        already_online = NetworkManager.check_online_status():
+        already_online = NetworkManager.check_online_status()
         if not already_online:
             success = NetworkManager.connect_new_wifi_securely(store.SSID, store.PASSWORD)
             if success:

@@ -17,7 +17,6 @@ from paho.mqtt.packettypes import PacketTypes
 from network_manager import NetworkManager
 from device_controls import DeviceController
 
-# import pdb
 
 class MQTTService:
 
@@ -45,6 +44,16 @@ class MQTTService:
 
         self._start_ipc_listener()
 
+        self._run_ble_service()
+
+        while not self._retrieve_mqtt_topics():
+            print("[MQTT] Retrying topic retrieval in 10s...")
+            time.sleep(10)
+
+        self._initialize_mqtt_client()
+
+    def _run_ble_service(self):
+
         subprocess.run(["sudo", self._SERVICE_CONTROLLER, "start-ble"])
         while True: # wait for BLE Service to register device
             is_online = NetworkManager.check_online_status()
@@ -56,12 +65,6 @@ class MQTTService:
 
         time.sleep(5) # safety wait buffer if device is registered from the start
         subprocess.run(["sudo", self._SERVICE_CONTROLLER, "stop-ble"])
-
-        while not self._retrieve_mqtt_topics():
-            print("[MQTT] Retrying topic retrieval in 10s...")
-            time.sleep(10)
-
-        self._initialize_mqtt_client()
 
     def _start_ipc_listener(self):
         "Listen on a local Unix Domain Socket for track status updates from MPVService"
@@ -103,9 +106,13 @@ class MQTTService:
                 self._TOPIC_SUBSCRIBE = data["mqtt"]["topics"]["commands"]
                 self._TOPIC_PUBLISH = data["mqtt"]["topics"]["status"]
                 self._TOPIC_TELEMETRY = data["mqtt"]["topics"]["telemetry"]
+                self._MQTT_USERNAME = data["mqtt"]["username"]
+                self._MQTT_PASSWORD = data["mqtt"]["password"]
                 # BROKER_URL = urlparse.urlparse(data["mqtt"]["brokerUrl"])
                 return True
         except requests.exceptions.ConnectionError as e:
+            print(str(e))
+        except requests.exceptions.ReadTimeout as e:
             print(str(e))
         return False
 
@@ -145,6 +152,8 @@ class MQTTService:
             retain=True,
             properties=will_props
         )
+
+        self._client.username_pw_set(self._MQTT_USERNAME, self._MQTT_PASSWORD)
 
         try:
             self._client.on_connect = self._on_connect
@@ -252,6 +261,7 @@ class MQTTService:
 
         self._client.loop_start()
 
+        failed_publish_count = 0
         while self._running:
 
             telemetry_payload = {
@@ -280,8 +290,12 @@ class MQTTService:
 
             if result.rc == mqtt.MQTT_ERR_SUCCESS:
                 print(f"Published to {self._TOPIC_TELEMETRY}: {telemetry_payload}")
+                failed_publish_count = 0
             else:
                 print("Failed to publish message")
+                failed_publish_count += 1
+                if failed_publish_count > 5:
+                    self.shutdown()
 
             for _ in range(10):
                 if not self._running:
@@ -303,3 +317,5 @@ if __name__ == "__main__":
         mqtt_service.run()
     except KeyboardInterrupt:
         mqtt_service.shutdown()
+    finally:
+        sys.exit(0)
