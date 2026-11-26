@@ -1,7 +1,6 @@
 import sys
 import math
 import json
-import time
 import socket
 import tarfile
 import tempfile
@@ -39,6 +38,7 @@ class AcceleratedRealTimeAdDetectorEngine:
         self.audio_embed_dim = 1024 # YAMNet feature vector dimension
         self.tick_counter = 0
         self.streamswitch_socket_path = "/tmp/kronos_streamswitch.sock"
+        self.pause_mpv_playlist(True)
 
         # ---------------------------------------------------------------------
         # Initialize TFLite YAMNet Frontend
@@ -297,6 +297,10 @@ class AcceleratedRealTimeAdDetectorEngine:
         if self.state_machine.current_state != self.current_state:
             self.current_state = self.state_machine.current_state
             self.dev_controller.run_cec_switch(self.current_state)
+            if self.current_state == "CONTENT":
+                self.pause_mpv_playlist(True)
+            elif self.current_state == "AD":
+                self.pause_mpv_playlist(False)
 
 
 class FullRealTimeAdDetectorEngine:

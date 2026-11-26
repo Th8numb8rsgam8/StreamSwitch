@@ -265,7 +265,8 @@ class MQTTService:
         while self._running:
 
             telemetry_payload = {
-                "Current Track": self._current_track["track"]
+                "Current Track": self._current_track["track"],
+                "Track Status": self._current_track["status"]
             }
             print(self._current_track)
 

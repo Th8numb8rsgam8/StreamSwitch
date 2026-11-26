@@ -28,7 +28,7 @@ class MPVService:
         connected_hdmi_outputs = self._get_connected_hdmi_outputs()
         self._player = self._initialize_mpv_player(connected_hdmi_outputs[0])
 
-    def _send_track_update_via_socket(self, filename, path):
+    def _send_track_update_via_socket(self, filename, path, status='playing'):
 
         "Sends current rack playback state to MQTTService via Unix Domain Socket"
         if not os.path.exists(self._socket_path):
@@ -40,7 +40,7 @@ class MPVService:
             payload = json.dumps({
                 "track": filename.split(".")[0],
                 "path": path,
-                "status": "playing",
+                "status": status,
                 "timestamp": time.time()
             })
             client.sendall(payload.encode('utf-8'))
@@ -128,8 +128,26 @@ class MPVService:
         def track_playback(_name, value):
             if value:
                 filename = os.path.basename(value)
-                print(f"[Proof-of-Play] Rendering: {os.path.basename(value)}")
-                self._send_track_update_via_socket(filename, value)
+                status = "paused" if player.core_idle else "playing"
+                print(f"[Proof-of-Play] Track loaded ({status}) {filename}")
+                self._send_track_update_via_socket(filename, value, status)
+
+        @player.property_observer('core-idle')
+        def track_core_idle(_name, is_idle):
+            if is_idle is None:
+                return
+            current_path = player.path
+            if not current_path:
+                return
+            
+            filename = os.path.basename(current_path)
+            if not is_idle:
+                status = "playing"
+            else:
+                status = "paused" if player.pause else "buffering"
+
+            print(f"[Proof-of-Play] Playback state: {status} ({filename})")
+            self._send_track_update_via_socket(filename, current_path, status)
 
         return player
 
@@ -174,7 +192,7 @@ class MPVService:
                 total += item.stat().st_size
         return total
 
-    def _evict_oldest_asset(self, exlude_filepaths):
+    def _evict_oldest_asset(self, exclude_filepaths):
         
         files = []
         for item in self._video_cache_dir.iterdir():
