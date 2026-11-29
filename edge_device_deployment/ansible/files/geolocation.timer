@@ -1,0 +1,16 @@
+[Unit]
+Description=Weekly Timer for Kronos Edge Geolocation Reporter
+
+[Timer]
+OnBootSec=2min
+OnCalendar=weekly
+
+# Spread requests randomly across a 15-minute window so entire fleet
+# doesn't hit NodeJS server and Google API at the exact same second
+RandomizedDelaySec=900
+
+# Catch up immediately on next boot if the device was offline during the scheduled run
+Persistent=true
+
+[Install]
+WantedBy=timers.target

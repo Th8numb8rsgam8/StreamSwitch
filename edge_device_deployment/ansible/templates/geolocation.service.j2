@@ -1,0 +1,26 @@
+[Unit]
+Description=Kronos Edge Device Weekly Geolocation Reporter
+After=network-online.target NetworkManager.service
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+User={{ service_user | default('kronos') }}
+Group={{ service_group | default(service_user | default('kronos')) }}
+WorkingDirectory={{ service_data_dir }}
+Environment="SERVICE_DATA_DIR={{ service_data_dir }}"
+Environment="SERVICE_CONFIG_DIR={{ service_config_dir }}"
+ExecStart={{ item.dist_root | default('/opt/kronos') }}/geolocation_service.dist/geolocation_service.bin
+
+# Least-Privilege Hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome={{ protect_home_mode | default('yes') }}
+PrivateTmp=yes
+ReadWritePaths={{ service_data_dir }} {{ service_config_dir }}
+
+# Retry after 60s if network/backend is briefly unreachable during scheduled trigger
+Restart=on-failure
+RestartSec=60s

@@ -1,0 +1,25 @@
+[Unit]
+Description=Kronoscast Edge BLE Provisioning GATT Service
+After=bluetooth.service network.target
+
+[Service]
+Type=simple
+User={{ service_user | default('kronos') }}
+Group={{ service_user | default('kronos') }}
+WorkingDirectory={{ service_data_dir }}
+Environment="LD_PRELOAD=/usr/lib/aarch64-linux-gnu/libjemalloc.so.2"
+Environment="SERVICE_DATA_DIR={{ service_data_dir }}"
+Environment="SERVICE_CONFIG_DIR={{ service_config_dir }}"
+ExecStart={{ item.dist_root | default('/opt/kronos') }}/ble.dist/ble.bin
+
+Restart=on-failure
+RestartSec=15s
+
+# Hardening directives
+NoNewPrivileges=no
+ProtectSystem=strict
+ProtectHome={{ protect_home_mode | default('yes') }}
+ReadWritePaths={{ service_data_dir }} {{ service_config_dir }} /tmp /run /var/run /var/lib/bluetooth
+
+[Install]
+WantedBy=multi-user.target

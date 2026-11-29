@@ -1,0 +1,13 @@
+---
+is_dev: true
+service_user: sentinel
+service_group: sentinel
+ble_service_user: root
+ble_service_group: root
+
+# Dev paths inside Git checkout
+kronos_api_dist_root: /home/sentinel/StreamSwitch/edge_device_deployment/kronoscast_api
+streamswitch_dist_root: /home/sentinel/StreamSwitch/edge_device_deployment
+service_data_dir: /home/sentinel/StreamSwitch/edge_device_deployment/kronoscast_api
+service_config_dir: /home/sentinel/StreamSwitch/edge_device_deployment/kronoscast_api
+protect_home_mode: "read-only"

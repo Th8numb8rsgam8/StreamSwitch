@@ -9,6 +9,7 @@ training_data/**
 edge_device_deployment/ad_detector_tflite/
 edge_device_deployment/yamnet_tflite.tar.gz
 *.dist/
+dist-packages/
 __pycache__/
 *.png
 *.bin

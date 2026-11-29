@@ -1,0 +1,174 @@
+---
+- name: Stage Nuitka release archives and versioned models on droplet
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    github_token: "{{ lookup('env', 'GH_TOKEN') }}"
+    run_release_staging: "{{ groups['edge_fleet'] is defined and (groups['edge_fleet'] | length > 0) }}"
+
+  tasks:
+    - name: Ensure cache directories exist for binaries and models
+      ansible.builtin.file:
+        path: "{{ droplet_cache_dir }}/{{ item.tag }}"
+        state: directory
+        mode: "0755"
+      loop: "{{ kronos_releases + [ad_detector_model_release] }}"
+      when: run_release_staging | bool
+
+    - name: Download compiled binary .tar.gz and .sha256 assets
+      ansible.builtin.get_url:
+        url: "https://github.com/{{ github_owner }}/{{ github_repo }}/releases/download/{{ item.0.tag }}/{{ item.0.name }}-{{ arch }}.{{ item.1 }}"
+        dest: "{{ droplet_cache_dir }}/{{ item.0.tag }}/{{ item.0.name }}-{{ arch }}.{{ item.1 }}"
+        mode: "0644"
+        headers: "{{ {'Authorization': 'Bearer ' ~ github_token} if (github_token | length > 0) else omit }}"
+      loop: "{{ kronos_releases | product(['tar.gz', 'tar.gz.sha256']) | list }}"
+      when: run_release_staging | bool
+
+    - name: Download versioned ad_detector_tflite .tar.gz and .sha256 assets
+      ansible.builtin.get_url:
+        url: "https://github.com/{{ github_owner }}/{{ github_repo }}/releases/download/{{ ad_detector_model_release.tag }}/{{ ad_detector_model_release.name }}.{{ item }}"
+        dest: "{{ droplet_cache_dir }}/{{ ad_detector_model_release.tag }}/{{ ad_detector_model_release.name }}.{{ item }}"
+        mode: "0644"
+        headers: "{{ {'Authorization': 'Bearer ' ~ github_token} if (github_token | length > 0) else omit }}"
+      loop:
+        - "tar.gz"
+        - "tar.gz.sha256"
+      when: run_release_staging | bool
+
+    - name: Verify SHA256 checksums for binaries on droplet
+      ansible.builtin.shell: |
+        set -euo pipefail
+        cd "{{ droplet_cache_dir }}/{{ item.tag }}"
+        sha256sum -c "{{ item.name }}-{{ arch }}.tar.gz.sha256"
+      args:
+        executable: /bin/bash
+      loop: "{{ kronos_releases }}"
+      changed_when: false
+      when: run_release_staging | bool
+
+    - name: Verify SHA256 checksum for ad_detector_tflite models on droplet
+      ansible.builtin.shell: |
+        set -euo pipefail
+        cd "{{ droplet_cache_dir }}/{{ ad_detector_model_release.tag }}"
+        sha256sum -c "{{ ad_detector_model_release.name }}.tar.gz.sha256"
+      args:
+        executable: /bin/bash
+      changed_when: false
+      when: run_release_staging | bool
+
+- name: Deploy binaries, models, configs, and systemd units
+  hosts: all
+  become: true
+
+  tasks:
+    - name: Ensure install_root exists (production)
+      ansible.builtin.file:
+        path: "{{ kronos_api_dist_root }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      when: not (is_dev | bool)
+
+    - name: Ensure service_data_dir and service_config_dir exist
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: "{{ service_user }}"
+        group: "{{ service_group }}"
+        mode: "0750"
+      loop:
+        - "{{ service_data_dir }}"
+        - "{{ service_config_dir }}"
+      when: not (is_dev | bool)
+
+    - name: Deploy static config files into service_config_dir (production)
+      ansible.builtin.copy:
+        src: "../kronoscast_api/bluetooth_uuids.json"
+        dest: "{{ service_config_dir }}/bluetooth_uuids.json"
+        owner: root
+        group: "{{ service_group }}"
+        mode: "0640"
+      when: not (is_dev | bool)
+      notify: Restart Daemons
+
+    - name: Push and extract Nuitka .dist archives over Tailscale (production)
+      ansible.builtin.unarchive:
+        src: "{{ droplet_cache_dir }}/{{ item.tag }}/{{ item.name }}-{{ arch }}.tar.gz"
+        dest: "{{ item.dist_root }}/"
+        remote_src: false
+      loop: "{{ kronos_releases }}"
+      when: not (is_dev | bool)
+      notify: Restart Daemons
+
+    - name: Push and extract versioned ad_detector_tflite models (production)
+      ansible.builtin.unarchive:
+        src: "{{ droplet_cache_dir }}/{{ ad_detector_model_release.tag }}/{{ ad_detector_model_release.name }}.tar.gz"
+        dest: "{{ streamswitch_dist_root }}/"
+        remote_src: false
+      when: not (is_dev | bool)
+      notify: Restart Daemons
+
+    - name: Push static yamnet_tflite.tar.gz to edge devices (production)
+      ansible.builtin.copy:
+        src: "../../local_weights/yamnet_tflite/yamnet_tflite.tar.gz"
+        dest: "{{ streamswitch_dist_root }}/yamnet_tflite.tar.gz"
+        owner: root
+        group: root
+        mode: "0644"
+      when: not (is_dev | bool)
+      notify: Restart Daemons
+
+    - name: Render systemd .service files from Jinja2 templates
+      ansible.builtin.template:
+        src: "templates/{{ item.unit }}.service.j2"
+        dest: "/etc/systemd/system/{{ item.unit }}.service"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ kronos_releases }}"
+      notify:
+        - Reload Systemd
+        - Restart Daemons
+
+    - name: Deploy weekly geolocation timer unit
+      ansible.builtin.copy:
+        src: "files/geolocation.timer"
+        dest: "/etc/systemd/system/geolocation.timer"
+        owner: root
+        group: root
+        mode: "0644"
+      notify:
+        - Reload Systemd
+        - Restart Geolocation Timer
+
+    - name: Ensure long-running services are enabled
+      ansible.builtin.systemd:
+        name: "{{ item.unit }}.service"
+        enabled: true
+        daemon_reload: true
+      loop: "{{ kronos_releases | rejectattr('is_oneshot', 'defined') | list }}"
+
+    - name: Ensure geolocation timer is enabled and running (service stays disabled)
+      ansible.builtin.systemd:
+        name: "geolocation.timer"
+        enabled: true
+        state: started
+        daemon_reload: true
+
+  handlers:
+    - name: Reload Systemd
+      ansible.builtin.systemd:
+        daemon_reload: true
+
+    - name: Restart Daemons
+      ansible.builtin.systemd:
+        name: "{{ item.unit }}.service"
+        state: restarted
+      loop: "{{ kronos_releases | rejectattr('is_oneshot', 'defined') | list }}"
+
+    - name: Restart Geolocation Timer
+      ansible.builtin.systemd:
+        name: "geolocation.timer"
+        state: restarted

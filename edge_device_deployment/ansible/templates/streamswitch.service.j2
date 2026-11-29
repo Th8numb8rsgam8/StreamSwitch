@@ -1,0 +1,32 @@
+[Unit]
+Description=Accelerated Real-Time Ad Detector Engine
+After=multi-user.target sound.target local-fs.target
+Wants=sound.target
+
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User={{ service_user | default('kronos') }}
+Group={{ service_group | default(service_user | default('kronos')) }}
+
+{% if enable_jemalloc | default(false) %}
+Environment="LD_PRELOAD=/usr/lib/aarch64-linux-gnu/libjemalloc.so.2"
+{% endif %}
+Environment="PYTHONUNBUFFERED=1"
+Environment="SERVICE_DATA_DIR={{ service_data_dir }}"
+Environment="SERVICE_CONFIG_DIR={{ service_config_dir }}"
+WorkingDirectory={{ service_data_dir }}
+ExecStart={{ item.dist_root | default('/opt/kronos') }}/real_time_switch.dist/real_time_switch.bin
+
+Restart=always
+RestartSec=3s
+
+NoNewPrivileges=no
+ProtectSystem=strict
+ProtectHome={{ protect_home_mode | default('yes') }}
+ReadWritePaths={{ service_data_dir }} {{ service_config_dir }} /tmp /dev/shm
+
+[Install]
+WantedBy=multi-user.target

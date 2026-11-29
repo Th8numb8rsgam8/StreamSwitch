@@ -1,0 +1,13 @@
+---
+is_dev: false
+service_user: kronos
+service_group: kronos
+ble_service_user: root
+ble_service_group: root
+
+# Production paths under /opt/kronos, /var/lib/kronos, and /etc/kronos
+kronos_api_dist_root: /opt/kronos
+streamswitch_dist_root: /opt/kronos
+service_data_dir: /var/lib/kronos
+service_config_dir: /etc/kronos
+protect_home_mode: "yes"
