@@ -9,12 +9,20 @@ COMMON_NOFOLLOW="unittest,pydoc,doctest,http.server"
 
 declare -A NOFOLLOW_MAP=(
 	["mqtt_service.py"]="${COMMON_NOFOLLOW},xml"
-	["device_registration.py"]="${COMMON_NOFOLLOW}"
+	["ble_service.py"]="${COMMON_NOFOLLOW}"
 	["mpv_service.py"]="${COMMON_NOFOLLOW},xml"
 	["geolocation_service.py"]="${COMMON_NOFOLLOW}"
 )
 
 mkdir -p "$RELEASE_DIR"
+
+write_basename_sha256() {
+	local archive_name="$1"
+	(
+		cd "$RELEASE_DIR"
+		sha256sum "$archive_name" > "${archive_name}.sha256"
+	)
+}
 
 build_and_pack() {
 
@@ -42,6 +50,7 @@ build_and_pack() {
 
 	echo "=== Archiving $dist_dir -> $RELEASE_DIR/$archive_name ==="
 	tar -C "$work_dir" -czf "$RELEASE_DIR/$archive_name" "$dist_dir"
+	write_basename_sha256 "$archive_name"
 }
 
 build_streamswitch() {
@@ -62,18 +71,14 @@ build_streamswitch() {
 
 	echo "=== Archiving $dist_dir -> $RELEASE_DIR/$archive_name ==="
 	tar -czf "$RELEASE_DIR/$archive_name" "$dist_dir"
+	write_basename_sha256 "$archive_name"
 }
 
-build_streamswitch
+# build_streamswitch
 # build_and_pack "mqtt_service.py" "kronoscast_api"
 # build_and_pack "ble_service.py" "kronoscast_api"
-# build_and_pack "mpv_service.py"
-# build_and_pack "geolocation_service.py"
-
-(
-	cd "$RELEASE_DIR"
-	sha256sum ./*.tar.gz > SHA256SUMS
-)
+build_and_pack "mpv_service.py" "kronoscast_api"
+build_and_pack "geolocation_service.py" "kronoscast_api"
 
 echo "Packaged artifacts in $RELEASE_DIR:"
 ls -lh "$RELEASE_DIR"

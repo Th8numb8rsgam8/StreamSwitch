@@ -222,7 +222,6 @@ class BluetoothService:
 
         service_config_dir = os.environ.get("SERVICE_CONFIG_DIR")
         if service_config_dir:
-            print("SERVICE CONFIG DIR")
             with open(Path(service_config_dir).joinpath("bluetooth_uuids.json")) as f:
                 bluetooth_uuids = json.load(f)
         else:
