@@ -10,7 +10,7 @@ WorkingDirectory={{ service_data_dir }}
 Environment="LD_PRELOAD=/usr/lib/aarch64-linux-gnu/libjemalloc.so.2"
 Environment="SERVICE_DATA_DIR={{ service_data_dir }}"
 Environment="SERVICE_CONFIG_DIR={{ service_config_dir }}"
-ExecStart={{ item.dist_root | default('/opt/kronos') }}/ble.dist/ble.bin
+ExecStart={{ item.dist_root | default('/opt/kronos') }}/ble_service.dist/ble_service.bin
 
 Restart=on-failure
 RestartSec=15s
