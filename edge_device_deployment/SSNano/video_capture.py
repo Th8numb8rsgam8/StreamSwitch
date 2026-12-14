@@ -13,54 +13,31 @@ class VideoCaptureProcess(mp.Process):
     def __init__(
         self,
         write_head,
+        audio_write_head,
         deposit_name,
         frame_shape=(224, 224, 3),
         num_frames=33,
-        target_interval_sec=0.160,  # Exact 160ms = 6.25 FPS
-        synchronizer=None,
+        start_barrier=None,
+        frame_trigger_event=None,
         buffer_ready_event=None,
         *args,
         **kwargs
     ):
         super().__init__(*args, **kwargs)
         self.write_head = write_head
+        self.audio_write_head = audio_write_head
         self.deposit_name = deposit_name
         self.target_shape = frame_shape
         self.num_frames = num_frames
-        self.target_interval_sec = target_interval_sec
-        self.synchronizer = synchronizer
+        self.start_barrier = start_barrier
+        self.frame_trigger_event = frame_trigger_event
         self.buffer_ready_event = buffer_ready_event
 
     def _probe_video_capture_devices(self):
 
-        v4l2_video_capture = "/dev/v4l/by-id"
         v4l2_by_id = Path("/dev/v4l/by-id")
         if not v4l2_by_id.exists():
             return []
-
-        devices = [
-            str(entry.resolve())
-            for entry in sorted(v4l2_by_id.iterdir())
-            if entry.is_symlink() or entry.is_char_device()
-        ]
-
-        # video_capture_search  = subprocess.run(
-        #     f"ls {v4l2_video_capture}", 
-        #     shell=True, 
-        #     capture_output=True,
-        #     text=True)
-
-        # video_capture_devices = video_capture_search.stdout.split()
-        # video_capture_devices = [
-        #     v4l2_video_capture + "/" + dev for dev in video_capture_devices
-        # ]
-
-        # if len(video_capture_devices) == 0:
-        #     print("No video capture devices detected... exiting!")
-        #     sys.exit(1)
-
-        # return video_capture_devices
-
         return [str(entry) for entry in sorted(v4l2_by_id.iterdir())]
 
     def run(self):
@@ -104,11 +81,12 @@ class VideoCaptureProcess(mp.Process):
             if cap is None or not cap.isOpened():
                 print("Failed to open all available video capture devices... exiting!")
                 return
-                # sys.exit(1)
 
+            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"YUYV"))
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
             cap.set(cv2.CAP_PROP_FPS, 30)
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
 
             # Temporary buffer for full-res capture to avoid dynamic memory allocation
             raw_frame = np.empty((480, 640, 3), dtype=np.uint8)
@@ -117,47 +95,43 @@ class VideoCaptureProcess(mp.Process):
             for _ in range(5):
                 cap.grab()
 
-            if self.synchronizer:
-                self.synchronizer.wait()
+            if self.start_barrier is not None:
+                self.start_barrier.wait()
+
+            # Discard any trigger fired before both processes cleared the barrier
+            if self.frame_trigger_event is not None:
+                self.frame_trigger_event.clear()
 
             current_idx = 0
-            # Schedule the next frame tick relative to high-precision timer
-            next_sample_time = time.perf_counter()
         
             while running:
-                now = time.perf_counter()
 
-                if now < next_sample_time:
-                    # Sleep for most of remaining delta to keep CPU usage near 0%
-                    sleep_duration = next_sample_time - now - 0.005
-                    if sleep_duration > 0:
-                        time.sleep(sleep_duration)
+                # Continuously drain V4L2 kernel queue so freshest frame is always staged
+                if not cap.grab():
                     continue
 
-                # Advance deadline by exact 160ms increment to prevent cumulative drift
-                elapsed_since_due = now - next_sample_time
-                if elapsed_since_due > self.target_interval_sec * 2:
-                    next_sample_time = now + self.target_interval_sec
-                else:
-                    next_sample_time += self.target_interval_sec
+                # Only decode & commit when AudioCaptureProcess ticks at the 160ms boundary
+                if self.frame_trigger_event is not None and self.frame_trigger_event.is_set():
+                    self.frame_trigger_event.clear()
 
-                # Retrieve full 640x480 frame from hardware queue
-                ret = cap.read(raw_frame)[0]
-                if ret:
-                    # Resize into shared memory slot (224, 224, 3) in background thread
-                    cv2.resize(
-                        raw_frame, 
-                        (self.target_shape[1], self.target_shape[0]), 
-                        dst=ring_buffer[current_idx], 
-                        interpolation=cv2.INTER_LINEAR
-                    )
+                    # Lock video slot index directly to the audio slot that just triggered
+                    if self.audio_write_head is not None:
+                        current_idx = self.audio_write_head.value
 
-                    # with self.write_head.get_lock():
-                    self.write_head.value = current_idx
-                    current_idx = (current_idx + 1) % self.num_frames
+                    ret, _ = cap.retrieve(raw_frame)
+                    if ret:
+                        # Resize into shared memory slot (224, 224, 3) in background thread
+                        cv2.resize(
+                            raw_frame, 
+                            (self.target_shape[1], self.target_shape[0]), 
+                            dst=ring_buffer[current_idx], 
+                            interpolation=cv2.INTER_AREA
+                        )
 
-                    if not self.buffer_ready_event.is_set():
-                        if current_idx == (self.num_frames - 1):
+                        self.write_head.value = current_idx
+                        # current_idx = (current_idx + 1) % self.num_frames
+
+                        if not self.buffer_ready_event.is_set() and current_idx == (self.num_frames - 1):
                             self.buffer_ready_event.set()
         finally:
             if cap is not None:

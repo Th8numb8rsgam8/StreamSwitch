@@ -346,9 +346,8 @@ class FullRealTimeAdDetectorEngine:
         and executes TFLite inference.
         """
 
+
         # 1. Fetch current index and build ordered 33-frame view
-        # with video_write_head.get_lock():
-        #     latest_vid_idx = video_write_head.value
         latest_vid_idx = video_write_head.value
 
         vid_indices = [

@@ -13,19 +13,20 @@ class AudioCaptureProcess(mp.Process):
         target_chunk=2560,       # Downsampled output samples at 16kHz
         channels=2,
         num_chunks=33,
-        synchronizer=None,
+        start_barrier=None,
+        frame_trigger_event=None,
         buffer_ready_event=None,
         *args,
         **kwargs
     ):
         super().__init__(*args, **kwargs)
-        # self.audio_device_index = self._probe_audio_device_index()
         self.write_head = write_head
         self.deposit_name = deposit_name
         self.target_chunk = target_chunk  # 2560 samples @ 16kHz = 160ms
         self.channels = channels
         self.num_chunks = num_chunks
-        self.synchronizer = synchronizer
+        self.start_barrier = start_barrier
+        self.frame_trigger_event = frame_trigger_event
         self.buffer_ready_event = buffer_ready_event
 
     def _probe_audio_device_index(self, p):
@@ -97,8 +98,11 @@ class AudioCaptureProcess(mp.Process):
                     frames_per_buffer=read_frames
                 )
 
-            if self.synchronizer:
-                self.synchronizer.wait()
+            while stream.get_read_available() >= read_frames:
+                stream.read(read_frames, exception_on_overflow=False)
+
+            if self.start_barrier is not None:
+                self.start_barrier.wait()
 
             current_idx = 0
             downsampled_scratch = np.empty((self.target_chunk, self.channels), dtype=np.int16)
@@ -107,6 +111,10 @@ class AudioCaptureProcess(mp.Process):
 
                 # Block until 160ms of audio arrives from hardware ALSA driver
                 data = stream.read(read_frames, exception_on_overflow=False)
+
+                if self.frame_trigger_event is not None:
+                    self.frame_trigger_event.set()
+
                 numpy_data = np.frombuffer(data, dtype=np.int16).reshape(read_frames, self.channels)
 
                 if native_rate == 48000:
@@ -119,10 +127,10 @@ class AudioCaptureProcess(mp.Process):
                 # Update write head atomically
                 self.write_head.value = current_idx
 
-                current_idx = (current_idx + 1) % self.num_chunks
                 if not self.buffer_ready_event.is_set():
                     if current_idx == (self.num_chunks - 1):
                         self.buffer_ready_event.set()
+                current_idx = (current_idx + 1) % self.num_chunks
         finally:
             if stream is not None:
                 stream.stop_stream()

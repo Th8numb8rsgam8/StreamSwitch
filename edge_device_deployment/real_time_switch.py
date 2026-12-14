@@ -87,15 +87,20 @@ if __name__ == "__main__":
 
         video_ready_evt = mp.Event()
         audio_ready_evt = mp.Event()
-        stream_synchronizer = mp.Event()
+
+        # Synchronization primitives across Main Engine, Video, Audio processes
+        start_barrier = mp.Barrier(3)
+        frame_trigger_event = mp.Event()
 
         # Launch Subprocesses
         video_process = VideoCaptureProcess(
             write_head=video_write_head,
+            audio_write_head=audio_write_head,
             deposit_name=video_shm.name,
             frame_shape=VIDEO_FRAME_SHAPE,
             num_frames=NUM_VIDEO_FRAMES,
-            synchronizer=stream_synchronizer,
+            start_barrier=start_barrier,
+            frame_trigger_event=frame_trigger_event,
             buffer_ready_event=video_ready_evt,
             name="Video Capture Process"
         )
@@ -106,7 +111,8 @@ if __name__ == "__main__":
             target_chunk=AUDIO_CHUNK_SIZE,
             channels=NUM_AUDIO_CHANNELS,
             num_chunks=NUM_AUDIO_CHUNKS,
-            synchronizer=stream_synchronizer,
+            start_barrier=start_barrier,
+            frame_trigger_event=frame_trigger_event,
             buffer_ready_event=audio_ready_evt,
             name="Audio Capture Process"
         )
@@ -114,8 +120,7 @@ if __name__ == "__main__":
         video_process.start()
         audio_process.start()
 
-        # Release processes to start capturing
-        stream_synchronizer.set()
+        start_barrier.wait()
 
         if "__compiled__" in globals():
             ad_detector_location = Path(sys.argv[0]).parent.parent.resolve()
@@ -165,6 +170,7 @@ if __name__ == "__main__":
                         print("\033[32m[Main Engine] Ring buffers populated. Pipeline live!\033[0m")
 
                 if warmed_up:
+                    print(f"Video {video_write_head.value} - Audio {audio_write_head.value}")
                     detector.predict(
                         shared_video_ring=shared_video_ring,
                         video_write_head=video_write_head,
@@ -172,7 +178,7 @@ if __name__ == "__main__":
                         audio_write_head=audio_write_head
                     )
 
-            time.sleep(0.025)  # Relieve CPU spinning between ticks
+            time.sleep(0.025) # Relieve CPU spinning between ticks
 
     except KeyboardInterrupt:
         print("\nShutting down pipeline...")
