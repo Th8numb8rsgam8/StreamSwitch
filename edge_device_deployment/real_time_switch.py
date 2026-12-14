@@ -170,7 +170,6 @@ if __name__ == "__main__":
                         print("\033[32m[Main Engine] Ring buffers populated. Pipeline live!\033[0m")
 
                 if warmed_up:
-                    print(f"Video {video_write_head.value} - Audio {audio_write_head.value}")
                     detector.predict(
                         shared_video_ring=shared_video_ring,
                         video_write_head=video_write_head,
