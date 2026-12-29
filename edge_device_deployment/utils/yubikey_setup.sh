@@ -1,7 +1,7 @@
 sudo apt update && sudo apt install -y libpam-u2f pamu2fcfg
 
 sudo mkdir -p /etc/Yubico
-pamu2fcfg -u sentinel -o pam://rpi5b -i pam://rpi5b | sudo tee /etc/Yubico/u2f_mappings >/dev/null
+pamu2fcfg -N -u sentinel -o pam://rpi5b -i pam://rpi5b | sudo tee /etc/Yubico/u2f_mappings >/dev/null
 sudo chmod 0644 /etc/Yubico/u2f_mappings
 
 # sudo python3 - <<'EOF'
@@ -17,4 +17,4 @@ sudo chmod 0644 /etc/Yubico/u2f_mappings
 # sudo chmod 0644 /etc/Yubico/u2f_mappings
 
 auth sufficient pam_u2f.so authfile=/etc/Yubico/u2f_mappings origin=pam://rpi5b appid=pam://rpi5b cue
-sudo sed -i 's|^auth sufficient pam_u2f\.so .*|auth sufficient pam_u2f.so authfile=/etc/Yubico/u2f_mappings origin=pam://rpi5b appid=pam://rpi5b cue|' /etc/pam.d/common-auth
+sudo sed -i 's|^auth sufficient pam_u2f\.so .*|auth sufficient pam_u2f.so authfile=/etc/Yubico/u2f_mappings origin=pam://rpi5b appid=pam://rpi5b cue pinverification=1|' /etc/pam.d/common-auth

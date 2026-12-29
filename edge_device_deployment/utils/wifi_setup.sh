@@ -8,6 +8,7 @@ ctrl_interface=DIR=/run/wpa_supplicant GROUP=netdev
 update_config=1
 country=US
 
+# wpa_passphrase 'ssid' 'password'
 network={
     ssid="Your_SSID"
     psk="Your_Password"
